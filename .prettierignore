@@ -1,0 +1,6 @@
+dist/
+node_modules/
+.cache/
+.venv/
+data/
+pnpm-lock.yaml

@@ -1,0 +1,29 @@
+[project]
+name = "naga-pipeline"
+version = "0.1.0"
+description = "Offline OpenStreetMap preprocessing pipeline for Naga Traffic Sandbox"
+requires-python = ">=3.12"
+dependencies = [
+    "networkx>=3.4",
+    "osmnx>=2.2.0",
+    "pydantic>=2.10",
+    "pyproj>=3.7",
+    "shapely>=2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/naga_pipeline"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
