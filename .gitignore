@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Builds and logs
+dist/
+build/
+*.tsbuildinfo
+*.log
+
+# Local caches and raw OSM extracts (large binary files, regenerated via pipeline)
+.cache/
+*.osm.pbf
+*.osm.bz2
+
+# Environment and OS files
+.env
+.env.local
+.DS_Store
+Thumbs.db

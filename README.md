@@ -1,5 +1,36 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# Naga Traffic Sandbox
 
-# naga-traffic-ml
+An interactive 3D browser sandbox for simulating traffic on Naga City's real OpenStreetMap roads (Centro, Panganiban Drive, Magsaysay Avenue, and Balatas), with offline-trained ML features planned for later milestones.
 
-Created in [T3 Code](https://t3.codes).
+> **Disclaimer:** This is a synthetic traffic simulation built for learning and exploration. Its outputs and ML features learn from simulated behavior only and are not a forecast of real-world Naga City traffic or urban planning advice.
+
+## Current status
+
+- **M1 (World):** Offline Python OSM pipeline (Geofabrik Philippines extract -> `network.json`, `buildings.json`, `water.json`), 3D architectural maquette in React Three Fiber + Three.js, Overview and Street camera modes with touch and keyboard controls, road/signal provenance inspector (`OSM` vs `Estimated`), FPS monitor, and Low-Quality phone mode.
+
+## Local development
+
+Prerequisites: Node `>= 22.12`, `pnpm` (via Corepack), Python `>= 3.12`, and `uv`.
+
+```powershell
+# 1. Install JS dependencies and start the 3D web app
+pnpm install
+pnpm dev
+
+# 2. Run checks and tests
+pnpm typecheck
+pnpm lint
+pnpm test:web
+pnpm build
+
+# 3. Run Python OSM pipeline tests (use python -m pytest on Windows App Control machines)
+Set-Location pipeline
+uv sync --all-groups
+uv run python -m pytest -v
+```
+
+See [data/README.md](data/README.md) for regenerating the Naga City map data from Geofabrik's Philippines `.osm.pbf` extract, and [docs/DESIGN.md](docs/DESIGN.md) for visual tokens and accessibility rules.
+
+## Attribution
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License ([ODbL](https://opendatacommons.org/licenses/odbl/)).
