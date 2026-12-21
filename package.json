@@ -13,6 +13,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "test": "pnpm -r test",
+    "test:sim": "pnpm --filter @naga/sim-core test",
     "test:web": "pnpm --filter @naga/web test"
   },
   "devDependencies": {

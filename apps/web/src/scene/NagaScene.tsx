@@ -1,11 +1,9 @@
 import { CameraControls } from "@react-three/drei";
-import { Canvas, type ThreeEvent, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame } from "@react-three/fiber";
 import { type ComponentRef, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 
-const NO_RAYCAST = () => null;
-
-import type { DistrictBundle, EdgeData, NodeData } from "@/data/schemas";
+import type { DistrictBundle, EdgeData } from "@/data/schemas";
 import {
   buildMergedBuildingsGeometry,
   buildMergedContextRoadsGeometry,
@@ -14,7 +12,13 @@ import {
   buildRoadMarkingsGeometry,
   pickNearestEdge,
 } from "@/scene/geometryBuilders";
+import { SignalAssembly } from "@/scene/SignalAssembly";
+import { TrafficLayer } from "@/scene/TrafficLayer";
+import type { InterpolatedPose } from "@/scene/trafficInterpolation";
 import { DEFAULT_LANDMARK, useAppStore } from "@/store/useAppStore";
+import type { LiveSimFrameRef } from "@/worker/useSimulationWorker";
+
+const NO_RAYCAST = () => null;
 
 const WORLD_PALETTE = {
   light: {
@@ -64,7 +68,6 @@ function findStreetViewPose(edges: readonly EdgeData[]): {
   cam: [number, number, number];
   look: [number, number, number];
 } {
-  // Spawn street view cleanly on Panganiban Drive (or the longest secondary road), never inside a building.
   const panganiban =
     edges.find((e) => e.name?.toLowerCase().includes("panganiban") && e.lengthM >= 40) ??
     edges.find((e) => e.highway === "secondary" && e.lengthM >= 40) ??
@@ -80,7 +83,6 @@ function findStreetViewPose(edges: readonly EdgeData[]): {
     return { cam: [220, 3.2, -110], look: [270, 2.8, -140] };
   }
   const u = panganiban.segUnits[Math.min(midIdx, panganiban.segUnits.length - 1)] ?? [1, 0];
-  // Offset slightly right of centerline with a close 1.5m look target so drag rotates smoothly in place.
   const rightX = u[1] * 2.4;
   const rightY = -u[0] * 2.4;
   const camX = p[0] + rightX;
@@ -136,75 +138,19 @@ function FpsMonitor() {
   return null;
 }
 
-interface SignalMarkersProps {
-  signalNodes: readonly NodeData[];
-  selectedNodeId: string | null;
-  osmColor: string;
-  estColor: string;
-  selectedColor: string;
-  onSelectNode: (id: string) => void;
-}
-
-function SignalMarkers({
-  signalNodes,
-  selectedNodeId,
-  osmColor,
-  estColor,
-  selectedColor,
-  onSelectNode,
-}: SignalMarkersProps) {
-  const meshRef = useRef<THREE.InstancedMesh>(null);
-
-  useEffect(() => {
-    const mesh = meshRef.current;
-    if (!mesh || signalNodes.length === 0) return;
-
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-
-    for (let i = 0; i < signalNodes.length; i++) {
-      const n = signalNodes[i];
-      if (!n) continue;
-      const isSelected = n.id === selectedNodeId;
-      dummy.position.set(n.x, isSelected ? 3.8 : 2.6, -n.y);
-      dummy.scale.setScalar(isSelected ? 1.55 : 1.0);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-
-      color.set(isSelected ? selectedColor : n.controlSource === "osm" ? osmColor : estColor);
-      mesh.setColorAt(i, color);
-    }
-
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [signalNodes, selectedNodeId, osmColor, estColor, selectedColor]);
-
-  if (signalNodes.length === 0) return null;
-
-  return (
-    <instancedMesh
-      ref={meshRef}
-      args={[undefined, undefined, signalNodes.length]}
-      onClick={(e: ThreeEvent<MouseEvent>) => {
-        e.stopPropagation();
-        if (e.instanceId === undefined) return;
-        const node = signalNodes[e.instanceId];
-        if (node) onSelectNode(node.id);
-      }}
-    >
-      <cylinderGeometry args={[3.4, 3.4, 5.0, 12]} />
-      <meshStandardMaterial roughness={0.65} metalness={0.05} />
-    </instancedMesh>
-  );
-}
-
 interface SceneContentProps {
   bundle: DistrictBundle;
+  simFrameRef: RefObject<LiveSimFrameRef>;
   rendererRef: RefObject<THREE.WebGLRenderer | null>;
   onBuildingsCountChange: (count: number) => void;
 }
 
-function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneContentProps) {
+function SceneContent({
+  bundle,
+  simFrameRef,
+  rendererRef,
+  onBuildingsCountChange,
+}: SceneContentProps) {
   const theme = useAppStore((s) => s.theme);
   const quality = useAppStore((s) => s.quality);
   const cameraMode = useAppStore((s) => s.cameraMode);
@@ -217,11 +163,21 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
   const selectNode = useAppStore((s) => s.selectNode);
   const resetCamera = useAppStore((s) => s.resetCamera);
   const setCameraMode = useAppStore((s) => s.setCameraMode);
+  const toggleSimRunning = useAppStore((s) => s.toggleSimRunning);
+  const stopFollowing = useAppStore((s) => s.stopFollowing);
 
   const palette = WORLD_PALETTE[theme];
   const prefersReducedMotion = usePrefersReducedMotion();
   const controlsRef = useRef<ComponentRef<typeof CameraControls>>(null);
   const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
+  const followTrackRef = useRef<{ vehicleId: number | null; initialized: boolean }>({
+    vehicleId: null,
+    initialized: false,
+  });
+  const followPoseScratch = useMemo<InterpolatedPose>(
+    () => ({ id: 0, x: 0, y: 0, ux: 1, uy: 0, speed: 0, type: 0, flags: 0 }),
+    [],
+  );
 
   const { network, buildings, water } = bundle;
   const minBuildingArea = quality === "low" ? 60 : 0;
@@ -336,8 +292,7 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
     }
   }, [cameraCommand, prefersReducedMotion, streetPose]);
 
-  // Continuous smooth directional panning (WASD / Arrow keys + mobile hold D-pad).
-  // Track physical `e.code` so Shift-dependent characters (`+`/`=`) never stick on keyup.
+  // Continuous smooth directional panning (WASD / Arrow keys + mobile hold D-pad + Space/Esc shortcuts)
   const pressedCodesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -362,6 +317,19 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.code === "Space") {
+        // Let focused buttons/links handle Space natively and ignore auto-repeats on held Space
+        if (e.repeat || tag === "BUTTON" || tag === "A") return;
+        e.preventDefault();
+        toggleSimRunning();
+        return;
+      }
+
+      if (e.code === "Escape") {
+        stopFollowing();
+        return;
+      }
 
       if (trackedCodes.has(e.code)) {
         e.preventDefault();
@@ -394,7 +362,7 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
       window.removeEventListener("blur", clearKeys);
       document.removeEventListener("visibilitychange", clearKeys);
     };
-  }, [resetCamera, setCameraMode]);
+  }, [resetCamera, setCameraMode, toggleSimRunning, stopFollowing]);
 
   useFrame((_, delta) => {
     const controls = controlsRef.current;
@@ -402,9 +370,9 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
 
     const dt = Math.min(delta, 0.05);
     const codes = pressedCodesRef.current;
-    const { cameraMode: mode, heldMove } = useAppStore.getState();
+    const state = useAppStore.getState();
+    const { cameraMode: mode, heldMove, followedVehicleId, simRunning } = state;
 
-    // Only consume mobile D-pad held movement while in Street mode
     let fwd = mode === "street" ? heldMove.forward : 0;
     let right = mode === "street" ? heldMove.right : 0;
 
@@ -415,6 +383,33 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
 
     fwd = Math.max(-1, Math.min(1, fwd)) as -1 | 0 | 1;
     right = Math.max(-1, Math.min(1, right)) as -1 | 0 | 1;
+
+    // Follow-vehicle tracking: rides smoothly along with the chosen car; WASD/Arrows break out cleanly
+    if (mode === "follow" && followedVehicleId !== null) {
+      if (fwd !== 0 || right !== 0) {
+        followTrackRef.current = { vehicleId: null, initialized: false };
+        state.stopFollowing();
+      } else {
+        const { interpolator } = simFrameRef.current;
+        const alpha = interpolator.computeAlpha(performance.now(), simRunning);
+        if (interpolator.sampleVehicleById(followedVehicleId, alpha, followPoseScratch)) {
+          const vx = followPoseScratch.x;
+          const vz = -followPoseScratch.y;
+          const track = followTrackRef.current;
+          if (track.vehicleId !== followedVehicleId || !track.initialized) {
+            track.vehicleId = followedVehicleId;
+            track.initialized = true;
+            const camX = vx - followPoseScratch.ux * 26;
+            const camZ = vz + followPoseScratch.uy * 26;
+            void controls.setLookAt(camX, 17, camZ, vx, 1.4, vz, !prefersReducedMotion);
+          } else {
+            void controls.moveTo(vx, 1.4, vz, false);
+          }
+        }
+      }
+    } else if (followTrackRef.current.vehicleId !== null) {
+      followTrackRef.current = { vehicleId: null, initialized: false };
+    }
 
     if (fwd !== 0 || right !== 0) {
       const norm = fwd !== 0 && right !== 0 ? Math.SQRT1_2 : 1;
@@ -480,7 +475,7 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
       <CameraControls
         ref={controlsRef}
         makeDefault
-        minDistance={cameraMode === "street" ? 0.5 : 28}
+        minDistance={cameraMode === "street" ? 0.5 : cameraMode === "follow" ? 10 : 28}
         maxDistance={cameraMode === "street" ? 40 : 2400}
         minPolarAngle={0.08}
         maxPolarAngle={cameraMode === "street" ? Math.PI * 0.62 : Math.PI * 0.475}
@@ -561,6 +556,9 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
         </mesh>
       )}
 
+      {/* Live interpolated M2 instanced vehicles */}
+      <TrafficLayer simFrameRef={simFrameRef} />
+
       {/* Extruded flat-shaded buildings (single merged BufferGeometry) */}
       <mesh
         geometry={buildingBuild.geometry}
@@ -576,14 +574,17 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
         />
       </mesh>
 
-      {/* Signalized intersection markers (OSM vs estimated) */}
+      {/* Signalized intersection cantilever traffic lights (OSM vs estimated collar + 3-lens head) */}
       {showSignalMarkers && (
-        <SignalMarkers
+        <SignalAssembly
           signalNodes={signalNodes}
+          edges={network.edges}
           selectedNodeId={selectedNodeId}
+          theme={theme}
           osmColor={palette.osmSignal}
           estColor={palette.estSignal}
           selectedColor={palette.selectedSignal}
+          simFrameRef={simFrameRef}
           onSelectNode={selectNode}
         />
       )}
@@ -593,11 +594,17 @@ function SceneContent({ bundle, rendererRef, onBuildingsCountChange }: SceneCont
 
 interface NagaSceneProps {
   bundle: DistrictBundle;
+  simFrameRef: RefObject<LiveSimFrameRef>;
   onWebGLContextLost: () => void;
   onBuildingsCountChange: (count: number) => void;
 }
 
-export function NagaScene({ bundle, onWebGLContextLost, onBuildingsCountChange }: NagaSceneProps) {
+export function NagaScene({
+  bundle,
+  simFrameRef,
+  onWebGLContextLost,
+  onBuildingsCountChange,
+}: NagaSceneProps) {
   const quality = useAppStore((s) => s.quality);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
 
@@ -627,6 +634,7 @@ export function NagaScene({ bundle, onWebGLContextLost, onBuildingsCountChange }
       >
         <SceneContent
           bundle={bundle}
+          simFrameRef={simFrameRef}
           rendererRef={rendererRef}
           onBuildingsCountChange={onBuildingsCountChange}
         />

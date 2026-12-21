@@ -1,8 +1,15 @@
+import type { SignalRuntimeState, SimMetrics, VehicleInspectInfo } from "@naga/sim-core";
 import { create } from "zustand";
+
+import type { SimSpeed } from "@/worker/simProtocol";
 
 export type ThemeMode = "light" | "dark";
 export type QualityMode = "normal" | "low";
-export type CameraMode = "overview" | "street";
+export type CameraMode = "overview" | "street" | "follow";
+
+export const SIM_SPEEDS: readonly SimSpeed[] = [0.5, 1, 2, 4, 8] as const;
+export const DEFAULT_SIM_SEED = 20260730;
+export const DEFAULT_SPAWN_RATE_PER_MIN = 240;
 
 export interface LandmarkPreset {
   id: string;
@@ -89,14 +96,28 @@ interface AppState {
   showControlHints: boolean;
   selectedEdgeId: string | null;
   selectedNodeId: string | null;
+  selectedSignalState: SignalRuntimeState | null;
   cameraCommand: CameraMoveCommand;
   heldMove: HeldMoveVector;
+
+  // M2 traffic simulation state
+  simRunning: boolean;
+  simSpeed: SimSpeed;
+  simSeed: number;
+  simResetNonce: number;
+  maxVehicles: number;
+  spawnRatePerMin: number;
+  simMetrics: SimMetrics | null;
+  workerError: string | null;
+  followedVehicleId: number | null;
+  followedVehicleInfo: VehicleInspectInfo | null;
+  followedNotice: string | null;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setQuality: (quality: QualityMode) => void;
   toggleQuality: () => void;
-  setCameraMode: (mode: CameraMode, instant?: boolean) => void;
+  setCameraMode: (mode: Exclude<CameraMode, "follow">, instant?: boolean) => void;
   setFps: (fps: number) => void;
   triggerLowQualitySuggestion: () => void;
   dismissLowQualityPrompt: () => void;
@@ -107,11 +128,28 @@ interface AppState {
   setShowControlHints: (show: boolean) => void;
   selectEdge: (edgeId: string | null) => void;
   selectNode: (nodeId: string | null) => void;
+  setSelectedSignalState: (state: SignalRuntimeState | null) => void;
   jumpToPreset: (preset: LandmarkPreset) => void;
   resetCamera: (instant?: boolean) => void;
   stepStreetCamera: (stepForwardM: number, stepRightM?: number) => void;
   setHeldMove: (forward: -1 | 0 | 1, right: -1 | 0 | 1) => void;
   focusPoint: (x: number, y: number) => void;
+
+  // M2 traffic actions
+  setSimRunning: (running: boolean) => void;
+  toggleSimRunning: () => void;
+  setSimSpeed: (speed: SimSpeed) => void;
+  cycleSimSpeed: () => void;
+  setSpawnRatePerMin: (rate: number) => void;
+  startBenchmark: (rate: number) => void;
+  resetSim: () => void;
+  setSimMetrics: (metrics: SimMetrics) => void;
+  setWorkerError: (message: string | null) => void;
+  followVehicle: (vehicleId: number) => void;
+  stopFollowing: () => void;
+  setFollowedVehicleInfo: (info: VehicleInspectInfo | null) => void;
+  handleFollowedVehicleArrived: (arrivedVehicleId: number) => void;
+  dismissFollowedNotice: () => void;
 }
 
 function readStorage(key: string): string | null {
@@ -154,10 +192,11 @@ function detectInitialInspectorOpen(): boolean {
 }
 
 const DEFAULT_PRESET = DEFAULT_LANDMARK;
+const initialQuality = detectInitialQuality();
 
 export const useAppStore = create<AppState>((set) => ({
   theme: detectInitialTheme(),
-  quality: detectInitialQuality(),
+  quality: initialQuality,
   cameraMode: "overview",
   fps: 0,
   suggestLowQuality: false,
@@ -168,8 +207,21 @@ export const useAppStore = create<AppState>((set) => ({
   showControlHints: detectInitialInspectorOpen(),
   selectedEdgeId: null,
   selectedNodeId: null,
+  selectedSignalState: null,
   cameraCommand: { kind: "preset", preset: DEFAULT_PRESET, tick: 0 },
   heldMove: { forward: 0, right: 0 },
+
+  simRunning: true,
+  simSpeed: 1,
+  simSeed: DEFAULT_SIM_SEED,
+  simResetNonce: 0,
+  maxVehicles: initialQuality === "low" ? 300 : 1000,
+  spawnRatePerMin: DEFAULT_SPAWN_RATE_PER_MIN,
+  simMetrics: null,
+  workerError: null,
+  followedVehicleId: null,
+  followedVehicleInfo: null,
+  followedNotice: null,
 
   setTheme: (theme) => {
     writeStorage("naga-theme", theme);
@@ -185,6 +237,7 @@ export const useAppStore = create<AppState>((set) => ({
     writeStorage("naga-quality", quality);
     set({
       quality,
+      maxVehicles: quality === "low" ? 300 : 1000,
       suggestLowQuality: false,
     });
   },
@@ -194,12 +247,15 @@ export const useAppStore = create<AppState>((set) => ({
       writeStorage("naga-quality", next);
       return {
         quality: next,
+        maxVehicles: next === "low" ? 300 : 1000,
         suggestLowQuality: false,
       };
     }),
   setCameraMode: (mode, instant = false) =>
     set((s) => ({
       cameraMode: mode,
+      followedVehicleId: null,
+      followedVehicleInfo: null,
       heldMove: { forward: 0, right: 0 },
       inspectorOpen:
         mode === "street" && typeof window !== "undefined" && window.innerWidth < 768
@@ -225,23 +281,31 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => ({
       selectedEdgeId: edgeId,
       selectedNodeId: null,
+      selectedSignalState: null,
       inspectorOpen: edgeId !== null ? true : s.inspectorOpen,
     })),
   selectNode: (nodeId) =>
     set((s) => ({
       selectedNodeId: nodeId,
       selectedEdgeId: null,
+      // Always clear prior node's signal countdown so paused switches never inherit stale timing
+      selectedSignalState: s.selectedNodeId === nodeId ? s.selectedSignalState : null,
       inspectorOpen: nodeId !== null ? true : s.inspectorOpen,
     })),
+  setSelectedSignalState: (state) => set({ selectedSignalState: state }),
   jumpToPreset: (preset) =>
     set((s) => ({
       cameraMode: "overview",
+      followedVehicleId: null,
+      followedVehicleInfo: null,
       heldMove: { forward: 0, right: 0 },
       cameraCommand: { kind: "preset", preset, tick: s.cameraCommand.tick + 1 },
     })),
   resetCamera: (instant = false) =>
     set((s) => ({
       cameraMode: "overview",
+      followedVehicleId: null,
+      followedVehicleInfo: null,
       heldMove: { forward: 0, right: 0 },
       cameraCommand: {
         kind: "preset",
@@ -263,10 +327,80 @@ export const useAppStore = create<AppState>((set) => ({
   focusPoint: (x, y) =>
     set((s) => ({
       cameraMode: "overview",
+      followedVehicleId: null,
+      followedVehicleInfo: null,
       cameraCommand: {
         kind: "focus_point",
         pointXY: [x, y],
         tick: s.cameraCommand.tick + 1,
       },
     })),
+
+  setSimRunning: (running) => set({ simRunning: running }),
+  toggleSimRunning: () => set((s) => ({ simRunning: !s.simRunning })),
+  setSimSpeed: (speed) => set({ simSpeed: speed }),
+  cycleSimSpeed: () =>
+    set((s) => {
+      const idx = SIM_SPEEDS.indexOf(s.simSpeed);
+      const next = SIM_SPEEDS[(idx + 1) % SIM_SPEEDS.length] ?? 1;
+      return { simSpeed: next };
+    }),
+  setSpawnRatePerMin: (rate) => set({ spawnRatePerMin: Math.max(0, Math.min(3000, rate)) }),
+  startBenchmark: (rate) =>
+    set((s) => {
+      const clamped = Math.max(0, Math.min(3000, rate));
+      const needsCleanReset = (s.simMetrics?.activeCount ?? 0) > s.maxVehicles;
+      return {
+        spawnRatePerMin: clamped,
+        simRunning: true,
+        simResetNonce: needsCleanReset ? s.simResetNonce + 1 : s.simResetNonce,
+        followedVehicleId: needsCleanReset ? null : s.followedVehicleId,
+        followedVehicleInfo: needsCleanReset ? null : s.followedVehicleInfo,
+        cameraMode: needsCleanReset && s.cameraMode === "follow" ? "overview" : s.cameraMode,
+      };
+    }),
+  resetSim: () =>
+    set((s) => ({
+      simResetNonce: s.simResetNonce + 1,
+      simMetrics: null,
+      workerError: null,
+      followedVehicleId: null,
+      followedVehicleInfo: null,
+      followedNotice: null,
+      cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
+    })),
+  setSimMetrics: (metrics) => set({ simMetrics: metrics }),
+  setWorkerError: (message) => set({ workerError: message }),
+  followVehicle: (vehicleId) =>
+    set((s) => ({
+      cameraMode: "follow",
+      followedVehicleId: vehicleId,
+      // Clear previous car's details immediately so stale info never flashes on newly picked car
+      followedVehicleInfo: s.followedVehicleId === vehicleId ? s.followedVehicleInfo : null,
+      followedNotice: null,
+      selectedEdgeId: null,
+      selectedNodeId: null,
+      selectedSignalState: null,
+      heldMove: { forward: 0, right: 0 },
+      inspectorOpen:
+        typeof window !== "undefined" && window.innerWidth >= 768 ? true : s.inspectorOpen,
+    })),
+  stopFollowing: () =>
+    set((s) => ({
+      followedVehicleId: null,
+      followedVehicleInfo: null,
+      cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
+    })),
+  setFollowedVehicleInfo: (info) => set({ followedVehicleInfo: info }),
+  handleFollowedVehicleArrived: (arrivedVehicleId) =>
+    set((s) => {
+      if (s.followedVehicleId !== arrivedVehicleId) return s;
+      return {
+        followedNotice: `Car #${arrivedVehicleId} arrived at its destination.`,
+        followedVehicleId: null,
+        followedVehicleInfo: null,
+        cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
+      };
+    }),
+  dismissFollowedNotice: () => set({ followedNotice: null }),
 }));

@@ -1,8 +1,12 @@
+import type { SignalRuntimeState, VehicleInspectInfo } from "@naga/sim-core";
 import {
+  Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Car,
   Compass,
   Eye,
   Gauge,
@@ -12,8 +16,11 @@ import {
   Moon,
   PanelRightClose,
   PanelRightOpen,
+  Pause,
+  Play,
   RotateCcw,
   Sun,
+  TimerReset,
   X,
 } from "lucide-react";
 
@@ -22,11 +29,18 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import type { DistrictBundle, EdgeData, NodeData } from "@/data/schemas";
 import { cn } from "@/lib/utils";
-import { NAGA_LANDMARKS, useAppStore } from "@/store/useAppStore";
+import { NAGA_LANDMARKS, SIM_SPEEDS, useAppStore } from "@/store/useAppStore";
 
 interface HudOverlayProps {
   bundle: DistrictBundle;
   renderedBuildings: number;
+}
+
+function formatSimClock(simTimeSec: number): string {
+  const totalSec = Math.max(0, Math.floor(simTimeSec));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function ProvenanceBadge({ source }: { source: "osm" | "estimated" }) {
@@ -39,6 +53,60 @@ function ProvenanceBadge({ source }: { source: "osm" | "estimated" }) {
     >
       Estimated
     </Badge>
+  );
+}
+
+function FollowedVehicleCard({ info, onStop }: { info: VehicleInspectInfo; onStop: () => void }) {
+  const speedKph = Math.round(info.speedMps * 3.6);
+  return (
+    <section
+      aria-label="Followed vehicle details"
+      className="flex flex-col gap-3 rounded-lg border border-border bg-secondary/40 p-3"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Car className="size-4 text-primary" aria-hidden="true" />
+            <p className="text-sm font-semibold tabular-nums">Car #{info.id}</p>
+            <Badge variant="default">Following</Badge>
+          </div>
+          <p className="truncate text-xs text-muted-foreground">
+            {info.inIntersection ? "Crossing intersection" : (info.roadName ?? "Unnamed street")} ·
+            Lane {info.lane + 1}
+          </p>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onStop}
+          aria-label="Stop following vehicle (Esc)"
+          title="Stop following (Esc)"
+          className="size-11 shrink-0"
+        >
+          <X aria-hidden="true" />
+        </Button>
+      </div>
+      <dl className="grid grid-cols-2 gap-2 text-xs">
+        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-card p-2">
+          <dt className="text-muted-foreground">Speed</dt>
+          <dd className="tabular-nums font-semibold">{speedKph} km/h</dd>
+        </div>
+        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-card p-2">
+          <dt className="text-muted-foreground">Trip elapsed</dt>
+          <dd className="tabular-nums font-semibold">{info.tripElapsedSec.toFixed(1)} s</dd>
+        </div>
+        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-card p-2">
+          <dt className="text-muted-foreground">Stopped wait</dt>
+          <dd className="tabular-nums font-semibold">{info.waitSec.toFixed(1)} s</dd>
+        </div>
+        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-card p-2">
+          <dt className="text-muted-foreground">Links left / reroutes</dt>
+          <dd className="tabular-nums font-semibold">
+            {info.remainingEdges} / {info.rerouteCount}
+          </dd>
+        </div>
+      </dl>
+    </section>
   );
 }
 
@@ -100,8 +168,26 @@ function SelectedRoadCard({ edge, onClear }: { edge: EdgeData; onClear: () => vo
   );
 }
 
-function SelectedSignalCard({ node, onClear }: { node: NodeData; onClear: () => void }) {
+function SelectedSignalCard({
+  node,
+  liveState,
+  onClear,
+}: {
+  node: NodeData;
+  liveState: SignalRuntimeState | null;
+  onClear: () => void;
+}) {
   const phases = node.signalConfig?.phases ?? [];
+  const activePhase = liveState ? phases[liveState.phaseIndex] : undefined;
+  const lightLabel =
+    liveState?.light === "green"
+      ? "Green"
+      : liveState?.light === "yellow"
+        ? "Yellow"
+        : liveState?.light === "all_red"
+          ? "All-Red"
+          : null;
+
   return (
     <section
       aria-label="Selected intersection details"
@@ -127,16 +213,32 @@ function SelectedSignalCard({ node, onClear }: { node: NodeData; onClear: () => 
           <X aria-hidden="true" />
         </Button>
       </div>
+
+      {liveState && activePhase && lightLabel && (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs">
+          <div className="min-w-0">
+            <span className="block truncate font-semibold">{activePhase.name}</span>
+            <span className="tabular-nums text-muted-foreground">
+              {(liveState.remainingTicks * 0.1).toFixed(1)} s remaining
+            </span>
+          </div>
+          <Badge variant={liveState.light === "green" ? "default" : "outline"}>{lightLabel}</Badge>
+        </div>
+      )}
+
       {phases.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>Phase timings</span>
             <ProvenanceBadge source={node.signalConfig?.timingSource ?? "estimated"} />
           </div>
-          {phases.map((p) => (
+          {phases.map((p, idx) => (
             <div
               key={p.id}
-              className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
+              className={cn(
+                "flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs",
+                liveState?.phaseIndex === idx && "border-primary",
+              )}
             >
               <span className="font-medium">{p.name}</span>
               <span className="tabular-nums text-muted-foreground">
@@ -171,12 +273,31 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const setShowControlHints = useAppStore((s) => s.setShowControlHints);
   const selectedEdgeId = useAppStore((s) => s.selectedEdgeId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const selectedSignalState = useAppStore((s) => s.selectedSignalState);
   const selectEdge = useAppStore((s) => s.selectEdge);
   const selectNode = useAppStore((s) => s.selectNode);
   const jumpToPreset = useAppStore((s) => s.jumpToPreset);
   const resetCamera = useAppStore((s) => s.resetCamera);
   const stepStreetCamera = useAppStore((s) => s.stepStreetCamera);
   const setHeldMove = useAppStore((s) => s.setHeldMove);
+
+  const simRunning = useAppStore((s) => s.simRunning);
+  const toggleSimRunning = useAppStore((s) => s.toggleSimRunning);
+  const simSpeed = useAppStore((s) => s.simSpeed);
+  const setSimSpeed = useAppStore((s) => s.setSimSpeed);
+  const cycleSimSpeed = useAppStore((s) => s.cycleSimSpeed);
+  const maxVehicles = useAppStore((s) => s.maxVehicles);
+  const spawnRatePerMin = useAppStore((s) => s.spawnRatePerMin);
+  const setSpawnRatePerMin = useAppStore((s) => s.setSpawnRatePerMin);
+  const startBenchmark = useAppStore((s) => s.startBenchmark);
+  const resetSim = useAppStore((s) => s.resetSim);
+  const simMetrics = useAppStore((s) => s.simMetrics);
+  const workerError = useAppStore((s) => s.workerError);
+  const followedVehicleId = useAppStore((s) => s.followedVehicleId);
+  const followedVehicleInfo = useAppStore((s) => s.followedVehicleInfo);
+  const stopFollowing = useAppStore((s) => s.stopFollowing);
+  const followedNotice = useAppStore((s) => s.followedNotice);
+  const dismissFollowedNotice = useAppStore((s) => s.dismissFollowedNotice);
 
   const { network, buildings } = bundle;
   const stats = network.stats;
@@ -186,6 +307,9 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const selectedNode = selectedNodeId
     ? (network.nodes.find((n) => n.id === selectedNodeId) ?? null)
     : null;
+
+  const avgSpeedKph = simMetrics ? simMetrics.avgSpeedMps * 3.6 : 0;
+  const benchmarkSpawnRate = quality === "low" ? 600 : 1800;
 
   return (
     <div className="safe-hud-padding pointer-events-none fixed inset-0 z-20 flex flex-col justify-between sm:p-4">
@@ -197,7 +321,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               Naga Traffic Sandbox
             </h1>
             <span className="hidden text-xs text-muted-foreground sm:inline">
-              M1 World · Centro, Panganiban &amp; Magsaysay
+              M2 Traffic · Centro, Panganiban &amp; Magsaysay
             </span>
           </div>
           <Separator orientation="vertical" className="mx-1 h-7" />
@@ -220,13 +344,58 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               <Eye data-icon="inline-start" aria-hidden="true" />
               Street
             </Button>
+            {cameraMode === "follow" && followedVehicleId !== null && (
+              <Button
+                variant="secondary"
+                onClick={stopFollowing}
+                aria-label={`Following Car #${followedVehicleId}, click to exit follow mode`}
+                className="min-h-11 px-2.5 text-xs tabular-nums"
+              >
+                <Car data-icon="inline-start" aria-hidden="true" />#{followedVehicleId}
+                <X data-icon="inline-end" aria-hidden="true" />
+              </Button>
+            )}
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card p-1.5 shadow-sm backdrop-blur-sm">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-sm backdrop-blur-sm sm:gap-1 sm:p-1.5">
+          <Button
+            variant={simRunning ? "secondary" : "default"}
+            size="icon"
+            onClick={toggleSimRunning}
+            aria-label={simRunning ? "Pause simulation (Space)" : "Play simulation (Space)"}
+            title={simRunning ? "Pause (Space)" : "Play (Space)"}
+            className="size-11"
+          >
+            {simRunning ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+          </Button>
+
+          <Button
+            variant="ghost"
+            onClick={cycleSimSpeed}
+            aria-label={`Simulation speed ${simSpeed}x, click to cycle`}
+            title="Cycle simulation speed"
+            className="min-h-11 min-w-11 px-1.5 text-xs font-medium tabular-nums sm:px-2"
+          >
+            {simSpeed}x
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={resetSim}
+            aria-label="Reset simulation to 00:00"
+            title="Reset traffic to t = 0"
+            className="size-11"
+          >
+            <TimerReset aria-hidden="true" />
+          </Button>
+
+          <Separator orientation="vertical" className="mx-0.5 hidden h-6 sm:block" />
+
           <div
             aria-label="Frames per second"
-            className="tabular-nums flex min-h-11 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium text-foreground"
+            className="tabular-nums hidden min-h-11 items-center gap-1.5 rounded-md bg-secondary px-2.5 text-xs font-medium text-foreground sm:flex"
           >
             <Gauge className="size-3.5 text-muted-foreground" aria-hidden="true" />
             <span>{fps > 0 ? `${fps} FPS` : "-- FPS"}</span>
@@ -249,9 +418,10 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
             aria-label={
               quality === "low" ? "Switch to normal quality" : "Switch to low quality phone mode"
             }
-            className="min-h-11 px-2.5 text-xs"
+            className="min-h-11 px-1.5 text-xs sm:px-2.5"
           >
-            {quality === "low" ? "Low Q" : "Normal Q"}
+            <span className="sm:hidden">{quality === "low" ? "Low Q" : "Norm Q"}</span>
+            <span className="hidden sm:inline">{quality === "low" ? "Low Q" : "Normal Q"}</span>
           </Button>
 
           <Button
@@ -282,7 +452,25 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
         </div>
       </header>
 
-      {/* Slow-phone automatic Low-Quality suggestion banner (compact 1-row bar) */}
+      {/* Worker error banner */}
+      {workerError && (
+        <div className="pointer-events-auto mx-auto mt-1.5 w-full max-w-xl">
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-1.5 text-xs text-[var(--danger-fg)] shadow-sm"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              Traffic engine error: {workerError}
+            </span>
+            <Button size="sm" onClick={resetSim} className="min-h-11 px-3 text-xs">
+              Reset simulation
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Slow-phone automatic Low-Quality suggestion banner */}
       {suggestLowQuality && (
         <div className="pointer-events-auto mx-auto mt-1.5 w-full max-w-xl">
           <div
@@ -290,8 +478,8 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--warning-border)] bg-[var(--warning-bg)] px-3 py-1.5 text-xs text-[var(--warning-fg)] shadow-sm"
           >
             <span className="font-medium">
-              Low frame rate (&lt;20 FPS). Switch to Low Quality to hide small buildings and
-              shadows.
+              Low frame rate (&lt;20 FPS). Switch to Low Quality (300-car cap, shadows off, small
+              buildings hidden).
             </span>
             <div className="flex items-center gap-1.5">
               <Button size="sm" onClick={() => setQuality("low")} className="min-h-11 px-3 text-xs">
@@ -312,7 +500,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
 
       {/* Middle area: Desktop side drawer OR Mobile collapsible bottom sheet */}
       <div className="relative flex flex-1 items-end justify-between gap-2 overflow-hidden py-2 md:items-start md:justify-end">
-        {/* Street-level directional pan pad (tap or press-and-hold; left/right strafe relative to view) */}
+        {/* Street-level directional pan pad */}
         {cameraMode === "street" && (
           <div
             aria-label="Street view movement controls"
@@ -408,24 +596,146 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
 
         {inspectorOpen && (
           <aside
-            aria-label="District inspector and navigation"
+            aria-label="Traffic simulation telemetry and inspector"
             className={cn(
               "inspector-scroll pointer-events-auto flex max-h-[42vh] w-full flex-col gap-2.5 overflow-y-auto rounded-xl border border-border bg-card p-3 shadow-sm backdrop-blur-sm",
               "md:max-h-[calc(100vh-8.5rem)] md:w-80",
             )}
           >
+            {followedNotice && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/60 px-2.5 py-1.5 text-xs">
+                <span>{followedNotice}</span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={dismissFollowedNotice}
+                  aria-label="Dismiss arrival notice"
+                  className="size-11 shrink-0"
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </div>
+            )}
+
+            {followedVehicleInfo && (
+              <FollowedVehicleCard info={followedVehicleInfo} onStop={stopFollowing} />
+            )}
             {selectedEdge && (
               <SelectedRoadCard edge={selectedEdge} onClear={() => selectEdge(null)} />
             )}
             {selectedNode && (
-              <SelectedSignalCard node={selectedNode} onClear={() => selectNode(null)} />
+              <SelectedSignalCard
+                node={selectedNode}
+                liveState={selectedSignalState}
+                onClear={() => selectNode(null)}
+              />
             )}
-            {!selectedEdge && !selectedNode && (
-              <p className="text-xs text-muted-foreground">
-                Click or tap any simulated road or signal pillar to inspect its OSM tags vs
-                estimated defaults.
-              </p>
-            )}
+
+            {/* Live Traffic Telemetry & Playback */}
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Activity className="size-3.5" aria-hidden="true" />
+                  Live traffic
+                </div>
+                <span className="tabular-nums text-xs text-muted-foreground sm:hidden">
+                  {fps > 0 ? `${fps} FPS` : "-- FPS"}
+                </span>
+              </div>
+
+              <dl className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-md border border-border bg-secondary/40 p-2">
+                  <dt className="text-muted-foreground">Sim clock</dt>
+                  <dd className="tabular-nums font-semibold">
+                    {simMetrics ? formatSimClock(simMetrics.simTimeSec) : "00:00"}{" "}
+                    <span className="font-normal text-muted-foreground">
+                      · {simRunning ? `${simSpeed}x` : "Paused"}
+                    </span>
+                  </dd>
+                </div>
+                <div className="rounded-md border border-border bg-secondary/40 p-2">
+                  <dt className="text-muted-foreground">Active / cap</dt>
+                  <dd className="tabular-nums font-semibold">
+                    {simMetrics ? simMetrics.activeCount : 0} / {maxVehicles}
+                    {simMetrics && simMetrics.activeCount > maxVehicles && (
+                      <span className="block font-normal text-[var(--warning-fg)]">
+                        Draining to {maxVehicles} cap
+                      </span>
+                    )}
+                    {simMetrics && simMetrics.queuedDemand > 0 && (
+                      <span className="block font-normal text-muted-foreground">
+                        +{simMetrics.queuedDemand} queued
+                      </span>
+                    )}
+                  </dd>
+                </div>
+                <div className="rounded-md border border-border bg-secondary/40 p-2">
+                  <dt className="text-muted-foreground">Avg speed</dt>
+                  <dd className="tabular-nums font-semibold">{avgSpeedKph.toFixed(1)} km/h</dd>
+                </div>
+                <div className="rounded-md border border-border bg-secondary/40 p-2">
+                  <dt className="text-muted-foreground">Arrived / stopped</dt>
+                  <dd className="tabular-nums font-semibold">
+                    {simMetrics ? simMetrics.totalArrived : 0}{" "}
+                    <span className="font-normal text-muted-foreground">
+                      / {simMetrics ? simMetrics.stoppedCount : 0}
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+
+              <div role="group" aria-label="Playback speed" className="grid grid-cols-5 gap-1">
+                {SIM_SPEEDS.map((spd) => (
+                  <Button
+                    key={spd}
+                    variant={simSpeed === spd ? "default" : "outline"}
+                    aria-pressed={simSpeed === spd}
+                    onClick={() => setSimSpeed(spd)}
+                    className="min-h-11 px-1 text-xs font-medium tabular-nums"
+                  >
+                    {spd}x
+                  </Button>
+                ))}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Traffic demand preset"
+                className="grid grid-cols-3 gap-1"
+              >
+                <Button
+                  variant={spawnRatePerMin === 120 ? "secondary" : "outline"}
+                  aria-pressed={spawnRatePerMin === 120}
+                  onClick={() => setSpawnRatePerMin(120)}
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  Light
+                </Button>
+                <Button
+                  variant={spawnRatePerMin === 240 ? "secondary" : "outline"}
+                  aria-pressed={spawnRatePerMin === 240}
+                  onClick={() => setSpawnRatePerMin(240)}
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  Naga Rush
+                </Button>
+                <Button
+                  variant={spawnRatePerMin >= 600 ? "secondary" : "outline"}
+                  aria-pressed={spawnRatePerMin >= 600}
+                  onClick={() => startBenchmark(benchmarkSpawnRate)}
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  {quality === "low" ? "300 Bench" : "1k Bench"}
+                </Button>
+              </div>
+
+              {!followedVehicleInfo && !selectedEdge && !selectedNode && (
+                <p className="text-xs text-muted-foreground">
+                  Click any moving car to follow it, or click a road or signal pillar to inspect OSM
+                  tags and live phases.
+                </p>
+              )}
+            </section>
 
             <Separator />
 
@@ -509,17 +819,22 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                   </dd>
                 </div>
                 <div className="rounded-md border border-border bg-secondary/40 p-2">
-                  <dt className="text-muted-foreground">POIs (for M4)</dt>
+                  <dt className="text-muted-foreground">Trip POIs</dt>
                   <dd className="tabular-nums font-semibold">{stats.poiCount}</dd>
                 </div>
               </dl>
-              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1">
-                  <span className="inline-block size-2.5 rounded-full bg-[#0f766e]" /> OSM signal
+                  <span className="inline-block size-2.5 rounded-full bg-[#10b981]" /> Green P1
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="inline-block size-2.5 rounded-full bg-[#b45309]" /> Estimated
-                  signal
+                  <span className="inline-block size-2.5 rounded-full bg-[#06b6d4]" /> Green P2
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block size-2.5 rounded-full bg-[#f59e0b]" /> Yellow
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block size-2.5 rounded-full bg-[#ef4444]" /> All-red
                 </span>
               </div>
             </section>
@@ -534,13 +849,17 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
             <div className="flex items-center gap-1 rounded-lg border border-border bg-card py-0.5 pl-2.5 pr-0.5 text-xs text-muted-foreground shadow-sm backdrop-blur-sm">
               <span className="hidden sm:inline">
                 {cameraMode === "street"
-                  ? "Drag to look · WASD/arrows pan & strafe · Q/E turn · R reset"
-                  : "Drag to orbit · WASD/arrows pan · Q/E turn · Scroll zoom · R reset"}
+                  ? "Drag to look · WASD/arrows pan & strafe · Space play/pause · R reset"
+                  : cameraMode === "follow"
+                    ? "Drag to orbit car · WASD or Esc stop following · Space play/pause"
+                    : "Drag orbit · WASD pan · Click car to follow · Space play/pause · R reset"}
               </span>
               <span className="sm:hidden">
                 {cameraMode === "street"
-                  ? "Drag to look · Hold arrows to pan & strafe"
-                  : "1-finger orbit · 2-finger pan & zoom"}
+                  ? "Drag to look · Hold arrows to move"
+                  : cameraMode === "follow"
+                    ? "Drag to orbit car · Tap #Car to exit"
+                    : "1-finger orbit · Tap car to follow"}
               </span>
               <Button
                 variant="ghost"

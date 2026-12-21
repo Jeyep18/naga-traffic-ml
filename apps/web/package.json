@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@naga/sim-core": "workspace:*",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "camera-controls": "^3.1.2",

@@ -83,7 +83,7 @@ Never rely on red vs green alone. The congestion ramp follows a perceptually uni
 - **Camera modes (`<CameraControls>`):**
   - **Overview (Orbit):** 1-finger / left-drag rotates, 2-finger pinch / wheel zooms, 2-finger drag / right-drag pans, `WASD` / Arrow keys pan, `+`/`-` zoom, `R` resets to Panganiban Drive & Centro framing.
   - **Street view:** Low camera height (`2.8 m`) tilted near eye level along Panganiban Drive, look-around drag + forward/back movement (`W`/`S` or on-screen step buttons on phones).
-  - **Follow vehicle (M2+):** Click or tap a vehicle to track smoothly; any drag exits follow cleanly.
+  - **Follow vehicle (M2+):** Click or tap a vehicle to track smoothly; drag orbits around the followed car, while `WASD`/Arrows, `Esc`, or tapping the `#Car` chip exits follow cleanly.
 - **Simulation playback (M2+):** Play/Pause (`Space`), speed selector (`0.5x`, `1x`, `2x`, `4x`, `8x`), and 1-click Reset to `t = 0`.
 - **Before/after comparison (M3+):** Live delta pills against cached Baseline A (same seed), dual-line travel-time chart, and quick A/B toggle.
 - **Motion discipline:** UI drawer and banner transitions use `transform` and `opacity` only (`180ms cubic-bezier(0.2, 0.8, 0.2, 1)`), never `transition: all`. Keyboard-triggered mode switches apply immediately. Under `prefers-reduced-motion: reduce`, camera transitions snap cleanly and UI animations disable.
