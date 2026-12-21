@@ -6,6 +6,7 @@ import { type DistrictBundle, loadDistrictBundle } from "@/data/schemas";
 import { NagaScene } from "@/scene/NagaScene";
 import { isWebGL2Available } from "@/scene/webglSupport";
 import { useAppStore } from "@/store/useAppStore";
+import { useSimulationWorker } from "@/worker/useSimulationWorker";
 
 type LoadState =
   | { status: "loading" }
@@ -46,6 +47,10 @@ export function App() {
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [renderedBuildings, setRenderedBuildings] = useState(0);
+  // Terminate the simulation worker immediately if WebGL becomes unavailable or loses context (Medium #13)
+  const readyBundle =
+    webglStatus === "ok" && loadState.status === "ready" ? loadState.bundle : null;
+  const simFrameRef = useSimulationWorker(readyBundle);
 
   // Flip CSS custom properties once at root when theme changes
   useEffect(() => {
@@ -95,6 +100,7 @@ export function App() {
       <SceneErrorBoundary onWebGLError={handleWebGLError}>
         <NagaScene
           bundle={loadState.bundle}
+          simFrameRef={simFrameRef}
           onWebGLContextLost={handleContextLost}
           onBuildingsCountChange={setRenderedBuildings}
         />
