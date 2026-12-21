@@ -464,10 +464,10 @@ describe("TrafficSimulation invariants, continuity & determinism", () => {
     expect(metrics.avgSpeedMps).toBeGreaterThan(1.5);
     expect(metrics.stateHash).not.toBe(0);
 
-    // Stop demand and verify traffic drains smoothly without permanent box-lock
+    // Stop demand and verify mixed local traffic drains smoothly without permanent box-lock
     const activeBeforeDrain = metrics.activeCount;
     simA.setSpawnRatePerMin(0);
-    for (let t = 0; t < 1200; t++) {
+    for (let t = 0; t < 1600; t++) {
       simA.step();
       if (t % 20 === 0) expect(simA.checkInvariants()).toEqual([]);
     }

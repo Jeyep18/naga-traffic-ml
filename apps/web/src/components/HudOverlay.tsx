@@ -1,4 +1,11 @@
-import type { SignalRuntimeState, VehicleInspectInfo } from "@naga/sim-core";
+import {
+  isBusCorridorEdge,
+  type NagaStandbyStation,
+  type SignalRuntimeState,
+  TIME_OF_DAY_LIST,
+  TIME_OF_DAY_PROFILES,
+  type VehicleInspectInfo,
+} from "@naga/sim-core";
 import {
   Activity,
   AlertTriangle,
@@ -7,7 +14,9 @@ import {
   ArrowRight,
   ArrowUp,
   Car,
+  Clock,
   Compass,
+  Crosshair,
   Eye,
   Gauge,
   HelpCircle,
@@ -56,6 +65,13 @@ function ProvenanceBadge({ source }: { source: "osm" | "estimated" }) {
   );
 }
 
+const TIME_SHORT_LABELS: Readonly<Record<string, string>> = {
+  morning_rush: "7:30 AM",
+  midday: "12:00 PM",
+  evening_rush: "5:30 PM",
+  late_night: "10:00 PM",
+};
+
 function FollowedVehicleCard({ info, onStop }: { info: VehicleInspectInfo; onStop: () => void }) {
   const speedKph = Math.round(info.speedMps * 3.6);
   return (
@@ -65,10 +81,12 @@ function FollowedVehicleCard({ info, onStop }: { info: VehicleInspectInfo; onSto
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Car className="size-4 text-primary" aria-hidden="true" />
-            <p className="text-sm font-semibold tabular-nums">Car #{info.id}</p>
-            <Badge variant="default">Following</Badge>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Car className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <p className="text-sm font-semibold tabular-nums">
+              {info.typeLabel} #{info.id}
+            </p>
+            <Badge variant="default">{info.statusLabel}</Badge>
           </div>
           <p className="truncate text-xs text-muted-foreground">
             {info.inIntersection ? "Crossing intersection" : (info.roadName ?? "Unnamed street")} ·
@@ -110,8 +128,71 @@ function FollowedVehicleCard({ info, onStop }: { info: VehicleInspectInfo; onSto
   );
 }
 
-function SelectedRoadCard({ edge, onClear }: { edge: EdgeData; onClear: () => void }) {
+function SelectedStationCard({
+  station,
+  roadName,
+  onFocus,
+  onClear,
+}: {
+  station: NagaStandbyStation;
+  roadName: string | null;
+  onFocus: () => void;
+  onClear: () => void;
+}) {
+  const isBus = station.kind === "bus_terminal";
+  return (
+    <section
+      aria-label="Selected standby station details"
+      className="flex flex-col gap-3 rounded-lg border border-border bg-secondary/40 p-3"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold leading-snug">{station.label}</p>
+          <p className="truncate text-xs text-muted-foreground">
+            {station.area} · {roadName ?? "Unnamed street"}
+          </p>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onClear}
+          aria-label="Close station selection"
+          className="size-11 shrink-0"
+        >
+          <X aria-hidden="true" />
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <Badge variant={isBus ? "default" : station.isOfficial ? "secondary" : "outline"}>
+          {isBus
+            ? "CBD Bus Terminal"
+            : station.isOfficial
+              ? "Official standby bay"
+              : "Informal curb standby"}
+        </Badge>
+        <span className="tabular-nums text-muted-foreground">
+          {isBus ? "Arterial bus origin/dest" : `Standby bay cap: ${station.standbyCapacity}`}
+        </span>
+      </div>
+      <Button variant="outline" onClick={onFocus} className="min-h-11 w-full text-xs font-medium">
+        <Crosshair data-icon="inline-start" aria-hidden="true" />
+        Center camera on bay
+      </Button>
+    </section>
+  );
+}
+
+function SelectedRoadCard({
+  edge,
+  hasStation,
+  onClear,
+}: {
+  edge: EdgeData;
+  hasStation: boolean;
+  onClear: () => void;
+}) {
   const speedKph = Math.round(edge.maxSpeedMps * 3.6);
+  const busAllowed = isBusCorridorEdge(edge);
   return (
     <section
       aria-label="Selected road details"
@@ -133,6 +214,13 @@ function SelectedRoadCard({ edge, onClear }: { edge: EdgeData; onClear: () => vo
         >
           <X aria-hidden="true" />
         </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        {edge.oneway && <Badge variant="default">One-way · No entry reverse</Badge>}
+        <Badge variant={busAllowed ? "secondary" : "outline"}>
+          {busAllowed ? "CBD Bus corridor" : "No CBD buses"}
+        </Badge>
+        {hasStation && <Badge variant="secondary">Standby bay road</Badge>}
       </div>
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
@@ -269,13 +357,25 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const setShowContextRoads = useAppStore((s) => s.setShowContextRoads);
   const showSignalMarkers = useAppStore((s) => s.showSignalMarkers);
   const setShowSignalMarkers = useAppStore((s) => s.setShowSignalMarkers);
+  const showRoadRules = useAppStore((s) => s.showRoadRules);
+  const setShowRoadRules = useAppStore((s) => s.setShowRoadRules);
+  const showBusCorridor = useAppStore((s) => s.showBusCorridor);
+  const setShowBusCorridor = useAppStore((s) => s.setShowBusCorridor);
+  const showCongestionOverlay = useAppStore((s) => s.showCongestionOverlay);
+  const setShowCongestionOverlay = useAppStore((s) => s.setShowCongestionOverlay);
+  const showStationMarkers = useAppStore((s) => s.showStationMarkers);
+  const setShowStationMarkers = useAppStore((s) => s.setShowStationMarkers);
   const showControlHints = useAppStore((s) => s.showControlHints);
   const setShowControlHints = useAppStore((s) => s.setShowControlHints);
   const selectedEdgeId = useAppStore((s) => s.selectedEdgeId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const selectedSignalState = useAppStore((s) => s.selectedSignalState);
+  const stations = useAppStore((s) => s.stations);
+  const selectedStationId = useAppStore((s) => s.selectedStationId);
   const selectEdge = useAppStore((s) => s.selectEdge);
   const selectNode = useAppStore((s) => s.selectNode);
+  const selectStation = useAppStore((s) => s.selectStation);
+  const focusPoint = useAppStore((s) => s.focusPoint);
   const jumpToPreset = useAppStore((s) => s.jumpToPreset);
   const resetCamera = useAppStore((s) => s.resetCamera);
   const stepStreetCamera = useAppStore((s) => s.stepStreetCamera);
@@ -289,6 +389,10 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const maxVehicles = useAppStore((s) => s.maxVehicles);
   const spawnRatePerMin = useAppStore((s) => s.spawnRatePerMin);
   const setSpawnRatePerMin = useAppStore((s) => s.setSpawnRatePerMin);
+  const timeOfDay = useAppStore((s) => s.timeOfDay);
+  const setTimeOfDay = useAppStore((s) => s.setTimeOfDay);
+  const enableCurbParking = useAppStore((s) => s.enableCurbParking);
+  const setEnableCurbParking = useAppStore((s) => s.setEnableCurbParking);
   const startBenchmark = useAppStore((s) => s.startBenchmark);
   const resetSim = useAppStore((s) => s.resetSim);
   const simMetrics = useAppStore((s) => s.simMetrics);
@@ -307,8 +411,16 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const selectedNode = selectedNodeId
     ? (network.nodes.find((n) => n.id === selectedNodeId) ?? null)
     : null;
+  const selectedStation = selectedStationId
+    ? (stations.find((st) => st.id === selectedStationId) ?? null)
+    : null;
+  const selectedStationRoad = selectedStation
+    ? (network.edges.find((e) => e.id === selectedStation.edgeId)?.name ?? null)
+    : null;
 
   const avgSpeedKph = simMetrics ? simMetrics.avgSpeedMps * 3.6 : 0;
+  const activeProfile = TIME_OF_DAY_PROFILES[timeOfDay];
+  const lightSpawnRate = Math.max(40, Math.round(activeProfile.defaultSpawnRatePerMin * 0.5));
   const benchmarkSpawnRate = quality === "low" ? 600 : 1800;
 
   return (
@@ -321,7 +433,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               Naga Traffic Sandbox
             </h1>
             <span className="hidden text-xs text-muted-foreground sm:inline">
-              M2 Traffic · Centro, Panganiban &amp; Magsaysay
+              M4 Local Traffic · Centro, Panganiban &amp; Magsaysay
             </span>
           </div>
           <Separator orientation="vertical" className="mx-1 h-7" />
@@ -348,10 +460,14 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               <Button
                 variant="secondary"
                 onClick={stopFollowing}
-                aria-label={`Following Car #${followedVehicleId}, click to exit follow mode`}
+                aria-label={`Following ${followedVehicleInfo?.typeLabel ?? "Vehicle"} #${followedVehicleId}, click to exit follow mode`}
                 className="min-h-11 px-2.5 text-xs tabular-nums"
               >
-                <Car data-icon="inline-start" aria-hidden="true" />#{followedVehicleId}
+                <Car data-icon="inline-start" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {followedVehicleInfo ? `${followedVehicleInfo.typeLabel} ` : ""}
+                </span>
+                #{followedVehicleId}
                 <X data-icon="inline-end" aria-hidden="true" />
               </Button>
             )}
@@ -620,8 +736,20 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
             {followedVehicleInfo && (
               <FollowedVehicleCard info={followedVehicleInfo} onStop={stopFollowing} />
             )}
+            {selectedStation && (
+              <SelectedStationCard
+                station={selectedStation}
+                roadName={selectedStationRoad}
+                onFocus={() => focusPoint(selectedStation.x, selectedStation.y)}
+                onClear={() => selectStation(null)}
+              />
+            )}
             {selectedEdge && (
-              <SelectedRoadCard edge={selectedEdge} onClear={() => selectEdge(null)} />
+              <SelectedRoadCard
+                edge={selectedEdge}
+                hasStation={stations.some((st) => st.edgeId === selectedEdge.id)}
+                onClear={() => selectEdge(null)}
+              />
             )}
             {selectedNode && (
               <SelectedSignalCard
@@ -698,26 +826,59 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                 ))}
               </div>
 
+              {/* Time-of-day POI demand & fleet profile */}
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 font-medium">
+                    <Clock className="size-3.5" aria-hidden="true" />
+                    Time of day
+                  </span>
+                  <span className="truncate">{activeProfile.clockHint}</span>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Time of day profile"
+                  className="grid grid-cols-4 gap-1"
+                >
+                  {TIME_OF_DAY_LIST.map((prof) => (
+                    <Button
+                      key={prof.id}
+                      variant={timeOfDay === prof.id ? "default" : "outline"}
+                      aria-pressed={timeOfDay === prof.id}
+                      onClick={() => setTimeOfDay(prof.id)}
+                      className="min-h-11 px-1 text-xs font-medium tabular-nums"
+                      title={`${prof.label} (${prof.clockHint})`}
+                    >
+                      {TIME_SHORT_LABELS[prof.id] ?? prof.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
               <div
                 role="group"
                 aria-label="Traffic demand preset"
                 className="grid grid-cols-3 gap-1"
               >
                 <Button
-                  variant={spawnRatePerMin === 120 ? "secondary" : "outline"}
-                  aria-pressed={spawnRatePerMin === 120}
-                  onClick={() => setSpawnRatePerMin(120)}
+                  variant={spawnRatePerMin === lightSpawnRate ? "secondary" : "outline"}
+                  aria-pressed={spawnRatePerMin === lightSpawnRate}
+                  onClick={() => setSpawnRatePerMin(lightSpawnRate)}
                   className="min-h-11 px-2 text-xs font-medium"
                 >
                   Light
                 </Button>
                 <Button
-                  variant={spawnRatePerMin === 240 ? "secondary" : "outline"}
-                  aria-pressed={spawnRatePerMin === 240}
-                  onClick={() => setSpawnRatePerMin(240)}
+                  variant={
+                    spawnRatePerMin === activeProfile.defaultSpawnRatePerMin
+                      ? "secondary"
+                      : "outline"
+                  }
+                  aria-pressed={spawnRatePerMin === activeProfile.defaultSpawnRatePerMin}
+                  onClick={() => setSpawnRatePerMin(activeProfile.defaultSpawnRatePerMin)}
                   className="min-h-11 px-2 text-xs font-medium"
                 >
-                  Naga Rush
+                  Default
                 </Button>
                 <Button
                   variant={spawnRatePerMin >= 600 ? "secondary" : "outline"}
@@ -729,10 +890,99 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                 </Button>
               </div>
 
-              {!followedVehicleInfo && !selectedEdge && !selectedNode && (
+              {/* Live 6-class Naga fleet breakdown */}
+              <div className="flex flex-col gap-1.5 rounded-md border border-border bg-secondary/30 p-2 text-xs">
+                <div className="grid grid-cols-3 gap-x-2 gap-y-1">
+                  <span className="inline-flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="size-2 rounded-full bg-[#2563eb]" /> Cars
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {simMetrics?.fleetCounts.car ?? 0}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="size-2 rounded-full bg-[#f59e0b]" /> Moto
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {simMetrics?.fleetCounts.motorcycle ?? 0}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="size-2 rounded-full bg-[#dc2626] ring-1 ring-[#facc15]" />{" "}
+                      Jeep
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {simMetrics?.fleetCounts.jeepney ?? 0}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="size-2 rounded-full bg-[#eab308]" /> Trike
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {simMetrics?.fleetCounts.tricycle ?? 0}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="size-2 rounded-full bg-[#16a34a]" /> E-Trike
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {simMetrics?.fleetCounts.etrike ?? 0}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="size-2 rounded-full bg-[#991b1b]" /> Bus
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {simMetrics?.fleetCounts.bus ?? 0}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-1 text-[11px] tabular-nums text-muted-foreground">
+                  <span>Filtering: {simMetrics?.filteringCount ?? 0}</span>
+                  <span>Boarding: {simMetrics?.loadingCount ?? 0}</span>
+                  <span>Curb stops: {simMetrics?.parkedObstacleCount ?? 0}</span>
+                </div>
+              </div>
+
+              {/* Live traffic congestion color filter + color-blind-safe legend */}
+              <div className="flex flex-col gap-1.5 rounded-md border border-border bg-secondary/30 p-2 text-xs">
+                <Button
+                  variant={showCongestionOverlay ? "secondary" : "outline"}
+                  aria-pressed={showCongestionOverlay}
+                  onClick={() => setShowCongestionOverlay(!showCongestionOverlay)}
+                  className="min-h-11 justify-between px-2.5 text-xs font-medium"
+                >
+                  <span>Live road traffic colors</span>
+                  <Badge variant={showCongestionOverlay ? "default" : "outline"}>
+                    {showCongestionOverlay ? "On" : "Off"}
+                  </Badge>
+                </Button>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-2 rounded-full bg-[#14b8a6]" /> Free
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-2 rounded-full bg-[#f59e0b]" /> Moderate
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-2 rounded-full bg-[#fb923c]" /> Heavy
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="size-2 rounded-full bg-[#f43f5e]" /> Jam
+                  </span>
+                </div>
+              </div>
+
+              {!followedVehicleInfo && !selectedStation && !selectedEdge && !selectedNode && (
                 <p className="text-xs text-muted-foreground">
-                  Click any moving car to follow it, or click a road or signal pillar to inspect OSM
-                  tags and live phases.
+                  Click any vehicle to follow it, or click a road, traffic light, or station bay to
+                  inspect details.
                 </p>
               )}
             </section>
@@ -770,7 +1020,52 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Button
+                  variant={showRoadRules ? "secondary" : "outline"}
+                  aria-pressed={showRoadRules}
+                  onClick={() => setShowRoadRules(!showRoadRules)}
+                  className="min-h-11 justify-between px-3 text-xs"
+                >
+                  <span>One-way arrows &amp; road signs</span>
+                  <Badge variant={showRoadRules ? "default" : "outline"}>
+                    {showRoadRules ? "On" : "Off"}
+                  </Badge>
+                </Button>
+                <Button
+                  variant={showBusCorridor ? "secondary" : "outline"}
+                  aria-pressed={showBusCorridor}
+                  onClick={() => setShowBusCorridor(!showBusCorridor)}
+                  className="min-h-11 justify-between px-3 text-xs"
+                >
+                  <span>CBD Bus corridor overlay</span>
+                  <Badge variant={showBusCorridor ? "default" : "outline"}>
+                    {showBusCorridor ? "On" : "Off"}
+                  </Badge>
+                </Button>
+                <Button
+                  variant={enableCurbParking ? "secondary" : "outline"}
+                  aria-pressed={enableCurbParking}
+                  onClick={() => setEnableCurbParking(!enableCurbParking)}
+                  className="min-h-11 justify-between px-3 text-xs"
+                >
+                  <span>Curbside parked cars</span>
+                  <Badge variant={enableCurbParking ? "default" : "outline"}>
+                    {enableCurbParking ? "On" : "Off"}
+                  </Badge>
+                </Button>
+                <Button
+                  variant={showStationMarkers ? "secondary" : "outline"}
+                  aria-pressed={showStationMarkers}
+                  onClick={() => setShowStationMarkers(!showStationMarkers)}
+                  className="min-h-11 justify-between px-3 text-xs"
+                >
+                  <span>Standby bays ({Math.max(0, stations.length - 1)} + CBD)</span>
+                  <Badge variant={showStationMarkers ? "default" : "outline"}>
+                    {showStationMarkers ? "On" : "Off"}
+                  </Badge>
+                </Button>
+                <Button
                   variant={showSignalMarkers ? "secondary" : "outline"}
+                  aria-pressed={showSignalMarkers}
                   onClick={() => setShowSignalMarkers(!showSignalMarkers)}
                   className="min-h-11 justify-between px-3 text-xs"
                 >
@@ -783,6 +1078,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                 </Button>
                 <Button
                   variant={showContextRoads ? "secondary" : "outline"}
+                  aria-pressed={showContextRoads}
                   onClick={() => setShowContextRoads(!showContextRoads)}
                   className="min-h-11 justify-between px-3 text-xs"
                 >
@@ -835,6 +1131,13 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="inline-block size-2.5 rounded-full bg-[#ef4444]" /> All-red
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block size-2.5 rounded-sm bg-[#38bdf8]" /> One-way arrow
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block size-2.5 rounded-full bg-[#dc2626] ring-1 ring-white" />{" "}
+                  No-entry
                 </span>
               </div>
             </section>

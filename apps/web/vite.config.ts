@@ -98,6 +98,9 @@ function serveRepoDataPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), serveRepoDataPlugin()],
+  optimizeDeps: {
+    exclude: ["@naga/sim-core"],
+  },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),

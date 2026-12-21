@@ -21,11 +21,16 @@ let simSpeed: SimSpeed = 1;
 let accumSimSec = 0;
 let lastWallMs = 0;
 let lastMetricsMs = 0;
+let lastObstacleVersion = -1;
 let followedVehicleId: number | null = null;
 let wasFollowingActive = false;
 let timerId: ReturnType<typeof setInterval> | null = null;
 
-function emitSnapshot(forceMetrics: boolean): void {
+function emitSnapshot(
+  forceMetrics: boolean,
+  forceObstacles = false,
+  includeStations = false,
+): void {
   if (!sim) return;
 
   const vehicles = sim.packVehicleBuffer();
@@ -47,6 +52,12 @@ function emitSnapshot(forceMetrics: boolean): void {
   }
 
   const metrics = sim.getMetrics(false);
+  const obstacleVersion = sim.getCurbObstaclesVersion();
+  const shouldSendObstacles = forceObstacles || obstacleVersion !== lastObstacleVersion;
+  if (shouldSendObstacles) {
+    lastObstacleVersion = obstacleVersion;
+  }
+
   const frameMsg: WorkerToMainMessage = {
     type: "frame",
     runId: currentRunId,
@@ -58,13 +69,18 @@ function emitSnapshot(forceMetrics: boolean): void {
     followedVehicleId: requestedFollowId,
     followedInfo,
     arrivedVehicleId,
+    ...(shouldSendObstacles ? { curbObstacles: sim.getCurbObstacles() } : {}),
+    ...(includeStations ? { stations: [...sim.stations] } : {}),
   };
   workerSelf.postMessage(frameMsg, [vehicles.buffer]);
 
   const now = Date.now();
   if (forceMetrics || now - lastMetricsMs >= METRICS_INTERVAL_MS) {
     lastMetricsMs = now;
-    workerSelf.postMessage({ type: "metrics", runId: currentRunId, metrics });
+    const edgeCongestion = sim.computeEdgeCongestion();
+    workerSelf.postMessage({ type: "metrics", runId: currentRunId, metrics, edgeCongestion }, [
+      edgeCongestion.buffer,
+    ]);
   }
 }
 
@@ -120,12 +136,15 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
           seed: msg.seed,
           maxVehicles: msg.maxVehicles,
           spawnRatePerMin: msg.spawnRatePerMin,
+          timeOfDay: msg.timeOfDay,
+          enableCurbParking: msg.enableCurbParking,
         });
         simSpeed = msg.speed;
         running = msg.running;
         accumSimSec = 0;
         followedVehicleId = null;
         wasFollowingActive = false;
+        lastObstacleVersion = -1;
 
         const warmup = Math.max(0, Math.min(400, Math.floor(msg.warmupTicks)));
         for (let i = 0; i < warmup; i++) {
@@ -134,7 +153,7 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
         lastWallMs = Date.now();
         lastMetricsMs = 0;
         ensureTimer();
-        emitSnapshot(true);
+        emitSnapshot(true, true, true);
         break;
       }
       case "set_running": {
@@ -157,6 +176,16 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
         sim?.setSpawnRatePerMin(msg.spawnRatePerMin);
         break;
       }
+      case "set_time_of_day": {
+        sim?.setTimeOfDay(msg.timeOfDay);
+        emitSnapshot(true, false, false);
+        break;
+      }
+      case "set_curb_parking": {
+        sim?.setCurbParkingEnabled(msg.enabled);
+        emitSnapshot(true, true, false);
+        break;
+      }
       case "reset": {
         if (!cachedNetwork) return;
         currentRunId = msg.runId;
@@ -164,14 +193,17 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
           seed: msg.seed,
           maxVehicles: msg.maxVehicles,
           spawnRatePerMin: msg.spawnRatePerMin,
+          timeOfDay: msg.timeOfDay,
+          enableCurbParking: msg.enableCurbParking,
         });
         running = msg.running;
         accumSimSec = 0;
         followedVehicleId = null;
         wasFollowingActive = false;
+        lastObstacleVersion = -1;
         lastWallMs = Date.now();
         lastMetricsMs = 0;
-        emitSnapshot(true);
+        emitSnapshot(true, true, false);
         break;
       }
       case "follow_vehicle": {

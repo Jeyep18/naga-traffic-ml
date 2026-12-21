@@ -91,16 +91,24 @@ export interface SimNetwork {
   readonly pois: readonly SimPoi[];
 }
 
-/** 0 = car, 1 = motorcycle, 2 = jeepney, 3 = tricycle (M4-ready numeric codes). */
+/**
+ * 0 = car, 1 = motorcycle, 2 = jeepney, 3 = tricycle, 4 = e-trike, 5 = bus.
+ * Matches M4 Naga local fleet roster.
+ */
 export const enum VehicleTypeCode {
   Car = 0,
   Motorcycle = 1,
   Jeepney = 2,
   Tricycle = 3,
+  ETrike = 4,
+  Bus = 5,
 }
+
+export const VEHICLE_TYPE_COUNT = 6;
 
 export interface VehicleProfile {
   readonly type: VehicleTypeCode;
+  readonly label: string;
   readonly lengthM: number;
   readonly widthM: number;
   readonly heightM: number;
@@ -114,11 +122,14 @@ export interface VehicleProfile {
   readonly politeness: number;
   readonly bSafe: number;
   readonly deltaAThreshold: number;
+  /** Whether this narrow vehicle can filter along the side edge of a wide lane past slow traffic. */
+  readonly canSideFilter: boolean;
 }
 
 export const VEHICLE_PROFILES: Readonly<Record<VehicleTypeCode, VehicleProfile>> = {
   [VehicleTypeCode.Car]: {
     type: VehicleTypeCode.Car,
+    label: "Car",
     lengthM: 4.4,
     widthM: 1.8,
     heightM: 1.5,
@@ -132,56 +143,149 @@ export const VEHICLE_PROFILES: Readonly<Record<VehicleTypeCode, VehicleProfile>>
     politeness: 0.25,
     bSafe: 4.0,
     deltaAThreshold: 0.25,
+    canSideFilter: false,
   },
   [VehicleTypeCode.Motorcycle]: {
     type: VehicleTypeCode.Motorcycle,
+    label: "Motorcycle",
     lengthM: 2.0,
     widthM: 0.8,
-    heightM: 1.1,
+    heightM: 1.15,
     desiredSpeedFactor: 1.08,
     maxSpeedMps: 15.0,
     aMax: 2.6,
     bComf: 3.0,
     bEmergency: 8.5,
     s0: 1.1,
-    T: 1.0,
+    T: 0.9,
     politeness: 0.1,
     bSafe: 4.5,
     deltaAThreshold: 0.15,
+    canSideFilter: true,
   },
   [VehicleTypeCode.Jeepney]: {
     type: VehicleTypeCode.Jeepney,
+    label: "Jeepney",
     lengthM: 6.8,
     widthM: 2.0,
-    heightM: 2.3,
-    desiredSpeedFactor: 0.85,
+    heightM: 2.35,
+    desiredSpeedFactor: 0.86,
     maxSpeedMps: 10.5,
-    aMax: 1.2,
-    bComf: 2.0,
+    aMax: 1.35,
+    bComf: 2.1,
     bEmergency: 6.5,
-    s0: 2.4,
-    T: 1.6,
-    politeness: 0.2,
-    bSafe: 3.5,
-    deltaAThreshold: 0.4,
-  },
-  [VehicleTypeCode.Tricycle]: {
-    type: VehicleTypeCode.Tricycle,
-    lengthM: 2.6,
-    widthM: 1.3,
-    heightM: 1.6,
-    desiredSpeedFactor: 0.72,
-    maxSpeedMps: 8.3,
-    aMax: 1.4,
-    bComf: 2.2,
-    bEmergency: 7.0,
-    s0: 1.6,
+    s0: 2.3,
     T: 1.4,
     politeness: 0.2,
     bSafe: 3.5,
+    deltaAThreshold: 0.4,
+    canSideFilter: false,
+  },
+  [VehicleTypeCode.Tricycle]: {
+    type: VehicleTypeCode.Tricycle,
+    label: "Tricycle",
+    lengthM: 2.6,
+    widthM: 1.45,
+    heightM: 1.75,
+    desiredSpeedFactor: 0.74,
+    maxSpeedMps: 8.3,
+    aMax: 1.5,
+    bComf: 2.3,
+    bEmergency: 7.0,
+    s0: 1.5,
+    T: 1.3,
+    politeness: 0.18,
+    bSafe: 3.5,
     deltaAThreshold: 0.35,
+    canSideFilter: false,
+  },
+  [VehicleTypeCode.ETrike]: {
+    type: VehicleTypeCode.ETrike,
+    label: "E-Trike",
+    lengthM: 2.7,
+    widthM: 1.35,
+    heightM: 1.75,
+    desiredSpeedFactor: 0.68,
+    maxSpeedMps: 7.5,
+    aMax: 1.3,
+    bComf: 2.2,
+    bEmergency: 6.8,
+    s0: 1.5,
+    T: 1.35,
+    politeness: 0.22,
+    bSafe: 3.5,
+    deltaAThreshold: 0.35,
+    canSideFilter: false,
+  },
+  [VehicleTypeCode.Bus]: {
+    type: VehicleTypeCode.Bus,
+    label: "CBD Bus",
+    lengthM: 11.2,
+    widthM: 2.45,
+    heightM: 3.2,
+    desiredSpeedFactor: 0.82,
+    maxSpeedMps: 11.1,
+    aMax: 1.0,
+    bComf: 1.8,
+    bEmergency: 5.5,
+    s0: 3.0,
+    T: 1.6,
+    politeness: 0.35,
+    bSafe: 3.0,
+    deltaAThreshold: 0.55,
+    canSideFilter: false,
   },
 };
+
+export type TimeOfDayId = "morning_rush" | "midday" | "evening_rush" | "late_night";
+
+export interface FleetMixWeights {
+  readonly car: number;
+  readonly motorcycle: number;
+  readonly jeepney: number;
+  readonly tricycle: number;
+  readonly etrike: number;
+  readonly bus: number;
+}
+
+export interface TimeOfDayProfile {
+  readonly id: TimeOfDayId;
+  readonly label: string;
+  readonly clockHint: string;
+  readonly defaultSpawnRatePerMin: number;
+  readonly fleetMix: FleetMixWeights;
+  /** Multiplier applied to POI categories when selecting origins vs destinations. */
+  readonly originCategoryBoost: Readonly<Record<string, number>>;
+  readonly destCategoryBoost: Readonly<Record<string, number>>;
+}
+
+export interface NagaStandbyStation {
+  readonly id: string;
+  readonly label: string;
+  readonly area: string;
+  readonly kind: "tricycle_etrike_station" | "bus_terminal";
+  readonly isOfficial: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly edgeId: string;
+  readonly nodeId: string;
+  readonly sOnEdge: number;
+  readonly standbyCapacity: number;
+}
+
+export interface CurbObstacleSnapshot {
+  readonly id: number;
+  readonly kind:
+    "parked_indefinite" | "parked_momentary" | "station_standby_trike" | "station_standby_etrike";
+  readonly edgeId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly ux: number;
+  readonly uy: number;
+  readonly lengthM: number;
+  readonly widthM: number;
+  readonly stationId: string | null;
+}
 
 /** Fixed transferable buffer layout: 8 float32 values per active vehicle. */
 export const VEHICLE_BUFFER_STRIDE = 8;
@@ -193,6 +297,9 @@ export const enum VehicleStateFlags {
   WaitingAtSignal = 2,
   InIntersection = 4,
   Rerouted = 8,
+  LoadingPassengers = 16,
+  SideFiltering = 32,
+  StandbyAtStation = 64,
 }
 
 export interface SignalRuntimeState {
@@ -202,6 +309,15 @@ export interface SignalRuntimeState {
   readonly light: SignalLight;
   readonly elapsedTicks: number;
   readonly remainingTicks: number;
+}
+
+export interface FleetCounts {
+  readonly car: number;
+  readonly motorcycle: number;
+  readonly jeepney: number;
+  readonly tricycle: number;
+  readonly etrike: number;
+  readonly bus: number;
 }
 
 export interface SimMetrics {
@@ -216,11 +332,16 @@ export interface SimMetrics {
   readonly avgTravelTimeSec: number;
   readonly totalReroutes: number;
   readonly stateHash: number;
+  readonly fleetCounts: FleetCounts;
+  readonly parkedObstacleCount: number;
+  readonly loadingCount: number;
+  readonly filteringCount: number;
 }
 
 export interface VehicleInspectInfo {
   readonly id: number;
   readonly type: VehicleTypeCode;
+  readonly typeLabel: string;
   readonly edgeId: string;
   readonly roadName: string | null;
   readonly lane: number;
@@ -232,6 +353,7 @@ export interface VehicleInspectInfo {
   readonly rerouteCount: number;
   readonly inIntersection: boolean;
   readonly remainingEdges: number;
+  readonly statusLabel: string;
 }
 
 export interface InvariantViolation {
@@ -244,4 +366,8 @@ export interface SimOptions {
   readonly maxVehicles: number;
   readonly spawnRatePerMin: number;
   readonly dtSec?: number;
+  readonly timeOfDay?: TimeOfDayId;
+  readonly fleetMix?: Partial<FleetMixWeights>;
+  readonly enableCurbParking?: boolean;
+  readonly enableLocalBehaviors?: boolean;
 }

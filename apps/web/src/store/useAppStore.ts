@@ -1,4 +1,11 @@
-import type { SignalRuntimeState, SimMetrics, VehicleInspectInfo } from "@naga/sim-core";
+import {
+  type NagaStandbyStation,
+  type SignalRuntimeState,
+  type SimMetrics,
+  TIME_OF_DAY_PROFILES,
+  type TimeOfDayId,
+  type VehicleInspectInfo,
+} from "@naga/sim-core";
 import { create } from "zustand";
 
 import type { SimSpeed } from "@/worker/simProtocol";
@@ -9,7 +16,9 @@ export type CameraMode = "overview" | "street" | "follow";
 
 export const SIM_SPEEDS: readonly SimSpeed[] = [0.5, 1, 2, 4, 8] as const;
 export const DEFAULT_SIM_SEED = 20260730;
-export const DEFAULT_SPAWN_RATE_PER_MIN = 240;
+export const DEFAULT_TIME_OF_DAY: TimeOfDayId = "morning_rush";
+export const DEFAULT_SPAWN_RATE_PER_MIN =
+  TIME_OF_DAY_PROFILES[DEFAULT_TIME_OF_DAY].defaultSpawnRatePerMin;
 
 export interface LandmarkPreset {
   id: string;
@@ -93,6 +102,9 @@ interface AppState {
   inspectorOpen: boolean;
   showContextRoads: boolean;
   showSignalMarkers: boolean;
+  showRoadRules: boolean;
+  showBusCorridor: boolean;
+  showCongestionOverlay: boolean;
   showControlHints: boolean;
   selectedEdgeId: string | null;
   selectedNodeId: string | null;
@@ -100,13 +112,18 @@ interface AppState {
   cameraCommand: CameraMoveCommand;
   heldMove: HeldMoveVector;
 
-  // M2 traffic simulation state
+  // M2 & M4 traffic simulation state
   simRunning: boolean;
   simSpeed: SimSpeed;
   simSeed: number;
   simResetNonce: number;
   maxVehicles: number;
   spawnRatePerMin: number;
+  timeOfDay: TimeOfDayId;
+  enableCurbParking: boolean;
+  showStationMarkers: boolean;
+  stations: readonly NagaStandbyStation[];
+  selectedStationId: string | null;
   simMetrics: SimMetrics | null;
   workerError: string | null;
   followedVehicleId: number | null;
@@ -125,6 +142,9 @@ interface AppState {
   toggleInspector: () => void;
   setShowContextRoads: (show: boolean) => void;
   setShowSignalMarkers: (show: boolean) => void;
+  setShowRoadRules: (show: boolean) => void;
+  setShowBusCorridor: (show: boolean) => void;
+  setShowCongestionOverlay: (show: boolean) => void;
   setShowControlHints: (show: boolean) => void;
   selectEdge: (edgeId: string | null) => void;
   selectNode: (nodeId: string | null) => void;
@@ -135,12 +155,17 @@ interface AppState {
   setHeldMove: (forward: -1 | 0 | 1, right: -1 | 0 | 1) => void;
   focusPoint: (x: number, y: number) => void;
 
-  // M2 traffic actions
+  // M2 & M4 traffic actions
   setSimRunning: (running: boolean) => void;
   toggleSimRunning: () => void;
   setSimSpeed: (speed: SimSpeed) => void;
   cycleSimSpeed: () => void;
   setSpawnRatePerMin: (rate: number) => void;
+  setTimeOfDay: (timeOfDay: TimeOfDayId) => void;
+  setEnableCurbParking: (enabled: boolean) => void;
+  setShowStationMarkers: (show: boolean) => void;
+  setStations: (stations: readonly NagaStandbyStation[]) => void;
+  selectStation: (stationId: string | null) => void;
   startBenchmark: (rate: number) => void;
   resetSim: () => void;
   setSimMetrics: (metrics: SimMetrics) => void;
@@ -204,6 +229,9 @@ export const useAppStore = create<AppState>((set) => ({
   inspectorOpen: detectInitialInspectorOpen(),
   showContextRoads: true,
   showSignalMarkers: true,
+  showRoadRules: true,
+  showBusCorridor: false,
+  showCongestionOverlay: true,
   showControlHints: detectInitialInspectorOpen(),
   selectedEdgeId: null,
   selectedNodeId: null,
@@ -217,6 +245,11 @@ export const useAppStore = create<AppState>((set) => ({
   simResetNonce: 0,
   maxVehicles: initialQuality === "low" ? 300 : 1000,
   spawnRatePerMin: DEFAULT_SPAWN_RATE_PER_MIN,
+  timeOfDay: DEFAULT_TIME_OF_DAY,
+  enableCurbParking: true,
+  showStationMarkers: true,
+  stations: [],
+  selectedStationId: null,
   simMetrics: null,
   workerError: null,
   followedVehicleId: null,
@@ -276,21 +309,34 @@ export const useAppStore = create<AppState>((set) => ({
   toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
   setShowContextRoads: (show) => set({ showContextRoads: show }),
   setShowSignalMarkers: (show) => set({ showSignalMarkers: show }),
+  setShowRoadRules: (show) => set({ showRoadRules: show }),
+  setShowBusCorridor: (show) => set({ showBusCorridor: show }),
+  setShowCongestionOverlay: (show) => set({ showCongestionOverlay: show }),
   setShowControlHints: (show) => set({ showControlHints: show }),
   selectEdge: (edgeId) =>
     set((s) => ({
       selectedEdgeId: edgeId,
       selectedNodeId: null,
       selectedSignalState: null,
+      selectedStationId: null,
       inspectorOpen: edgeId !== null ? true : s.inspectorOpen,
     })),
   selectNode: (nodeId) =>
     set((s) => ({
       selectedNodeId: nodeId,
       selectedEdgeId: null,
+      selectedStationId: null,
       // Always clear prior node's signal countdown so paused switches never inherit stale timing
       selectedSignalState: s.selectedNodeId === nodeId ? s.selectedSignalState : null,
       inspectorOpen: nodeId !== null ? true : s.inspectorOpen,
+    })),
+  selectStation: (stationId) =>
+    set((s) => ({
+      selectedStationId: stationId,
+      selectedEdgeId: null,
+      selectedNodeId: null,
+      selectedSignalState: null,
+      inspectorOpen: stationId !== null ? true : s.inspectorOpen,
     })),
   setSelectedSignalState: (state) => set({ selectedSignalState: state }),
   jumpToPreset: (preset) =>
@@ -346,6 +392,17 @@ export const useAppStore = create<AppState>((set) => ({
       return { simSpeed: next };
     }),
   setSpawnRatePerMin: (rate) => set({ spawnRatePerMin: Math.max(0, Math.min(3000, rate)) }),
+  setTimeOfDay: (timeOfDay) =>
+    set((s) => ({
+      timeOfDay,
+      spawnRatePerMin:
+        s.spawnRatePerMin >= 600
+          ? s.spawnRatePerMin
+          : TIME_OF_DAY_PROFILES[timeOfDay].defaultSpawnRatePerMin,
+    })),
+  setEnableCurbParking: (enabled) => set({ enableCurbParking: enabled }),
+  setShowStationMarkers: (show) => set({ showStationMarkers: show }),
+  setStations: (stations) => set({ stations }),
   startBenchmark: (rate) =>
     set((s) => {
       const clamped = Math.max(0, Math.min(3000, rate));
@@ -375,12 +432,13 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => ({
       cameraMode: "follow",
       followedVehicleId: vehicleId,
-      // Clear previous car's details immediately so stale info never flashes on newly picked car
+      // Clear previous vehicle's details immediately so stale info never flashes on newly picked vehicle
       followedVehicleInfo: s.followedVehicleId === vehicleId ? s.followedVehicleInfo : null,
       followedNotice: null,
       selectedEdgeId: null,
       selectedNodeId: null,
       selectedSignalState: null,
+      selectedStationId: null,
       heldMove: { forward: 0, right: 0 },
       inspectorOpen:
         typeof window !== "undefined" && window.innerWidth >= 768 ? true : s.inspectorOpen,
@@ -395,8 +453,9 @@ export const useAppStore = create<AppState>((set) => ({
   handleFollowedVehicleArrived: (arrivedVehicleId) =>
     set((s) => {
       if (s.followedVehicleId !== arrivedVehicleId) return s;
+      const label = s.followedVehicleInfo?.typeLabel ?? "Vehicle";
       return {
-        followedNotice: `Car #${arrivedVehicleId} arrived at its destination.`,
+        followedNotice: `${label} #${arrivedVehicleId} arrived at its destination.`,
         followedVehicleId: null,
         followedVehicleInfo: null,
         cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,

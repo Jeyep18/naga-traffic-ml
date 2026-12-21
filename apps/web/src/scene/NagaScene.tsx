@@ -5,14 +5,19 @@ import * as THREE from "three";
 
 import type { DistrictBundle, EdgeData } from "@/data/schemas";
 import {
+  buildBusCorridorOverlayGeometry,
   buildMergedBuildingsGeometry,
   buildMergedContextRoadsGeometry,
   buildMergedRoadsGeometry,
   buildMergedWaterGeometry,
+  buildOneWayArrowsGeometry,
   buildRoadMarkingsGeometry,
+  paintRoadCongestionColors,
   pickNearestEdge,
 } from "@/scene/geometryBuilders";
+import { RoadRulesLayer } from "@/scene/RoadRulesLayer";
 import { SignalAssembly } from "@/scene/SignalAssembly";
+import { StationMarkers } from "@/scene/StationMarkers";
 import { TrafficLayer } from "@/scene/TrafficLayer";
 import type { InterpolatedPose } from "@/scene/trafficInterpolation";
 import { DEFAULT_LANDMARK, useAppStore } from "@/store/useAppStore";
@@ -157,10 +162,17 @@ function SceneContent({
   const cameraCommand = useAppStore((s) => s.cameraCommand);
   const showContextRoads = useAppStore((s) => s.showContextRoads);
   const showSignalMarkers = useAppStore((s) => s.showSignalMarkers);
+  const showRoadRules = useAppStore((s) => s.showRoadRules);
+  const showBusCorridor = useAppStore((s) => s.showBusCorridor);
+  const showCongestionOverlay = useAppStore((s) => s.showCongestionOverlay);
+  const showStationMarkers = useAppStore((s) => s.showStationMarkers);
+  const stations = useAppStore((s) => s.stations);
   const selectedEdgeId = useAppStore((s) => s.selectedEdgeId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const selectedStationId = useAppStore((s) => s.selectedStationId);
   const selectEdge = useAppStore((s) => s.selectEdge);
   const selectNode = useAppStore((s) => s.selectNode);
+  const selectStation = useAppStore((s) => s.selectStation);
   const resetCamera = useAppStore((s) => s.resetCamera);
   const setCameraMode = useAppStore((s) => s.setCameraMode);
   const toggleSimRunning = useAppStore((s) => s.toggleSimRunning);
@@ -184,6 +196,11 @@ function SceneContent({
 
   const roadsBuild = useMemo(() => buildMergedRoadsGeometry(network.edges), [network.edges]);
   const markingsGeo = useMemo(() => buildRoadMarkingsGeometry(network.edges), [network.edges]);
+  const oneWayArrowsGeo = useMemo(() => buildOneWayArrowsGeometry(network.edges), [network.edges]);
+  const busCorridorGeo = useMemo(
+    () => buildBusCorridorOverlayGeometry(network.edges),
+    [network.edges],
+  );
   const contextGeo = useMemo(
     () => buildMergedContextRoadsGeometry(network.contextRoads),
     [network.contextRoads],
@@ -208,6 +225,29 @@ function SceneContent({
 
   const streetPose = useMemo(() => findStreetViewPose(network.edges), [network.edges]);
 
+  const lastCongestionPaintRef = useRef<{
+    version: number;
+    enabled: boolean;
+    theme: "light" | "dark";
+  }>({ version: -1, enabled: false, theme: "light" });
+
+  // Immediately re-paint road colors when theme, geometry, or congestion toggle changes
+  useEffect(() => {
+    paintRoadCongestionColors(
+      roadsBuild.geometry,
+      roadsBuild.edgeVertexRanges,
+      simFrameRef.current.edgeCongestion,
+      palette.simRoads,
+      theme,
+      showCongestionOverlay,
+    );
+    lastCongestionPaintRef.current = {
+      version: simFrameRef.current.congestionVersion,
+      enabled: showCongestionOverlay,
+      theme,
+    };
+  }, [roadsBuild, simFrameRef, palette.simRoads, theme, showCongestionOverlay]);
+
   useEffect(() => {
     onBuildingsCountChange(buildingBuild.renderedCount);
   }, [buildingBuild.renderedCount, onBuildingsCountChange]);
@@ -223,6 +263,8 @@ function SceneContent({
   // Dispose merged GPU geometries on rebuild or unmount
   useEffect(() => () => roadsBuild.geometry.dispose(), [roadsBuild.geometry]);
   useEffect(() => () => markingsGeo.dispose(), [markingsGeo]);
+  useEffect(() => () => oneWayArrowsGeo.dispose(), [oneWayArrowsGeo]);
+  useEffect(() => () => busCorridorGeo.dispose(), [busCorridorGeo]);
   useEffect(() => () => contextGeo.dispose(), [contextGeo]);
   useEffect(() => () => waterGeo.dispose(), [waterGeo]);
   useEffect(() => () => buildingBuild.geometry.dispose(), [buildingBuild.geometry]);
@@ -365,6 +407,29 @@ function SceneContent({
   }, [resetCamera, setCameraMode, toggleSimRunning, stopFollowing]);
 
   useFrame((_, delta) => {
+    // Refresh live road congestion vertex colors whenever the worker publishes a new 4 Hz snapshot
+    const { edgeCongestion, congestionVersion } = simFrameRef.current;
+    const prevPaint = lastCongestionPaintRef.current;
+    if (
+      congestionVersion !== prevPaint.version ||
+      showCongestionOverlay !== prevPaint.enabled ||
+      theme !== prevPaint.theme
+    ) {
+      paintRoadCongestionColors(
+        roadsBuild.geometry,
+        roadsBuild.edgeVertexRanges,
+        edgeCongestion,
+        palette.simRoads,
+        theme,
+        showCongestionOverlay,
+      );
+      lastCongestionPaintRef.current = {
+        version: congestionVersion,
+        enabled: showCongestionOverlay,
+        theme,
+      };
+    }
+
     const controls = controlsRef.current;
     if (!controls) return;
 
@@ -541,13 +606,30 @@ function SceneContent({
           selectEdge(picked ? picked.id : null);
         }}
       >
-        <meshStandardMaterial color={palette.simRoads} roughness={0.9} metalness={0.04} />
+        <meshStandardMaterial color="#ffffff" vertexColors roughness={0.9} metalness={0.04} />
       </mesh>
 
       {/* Centerlines and multi-lane dividers */}
       <mesh geometry={markingsGeo} raycast={NO_RAYCAST}>
         <meshBasicMaterial color={palette.markings} />
       </mesh>
+
+      {/* Painted one-way directional arrows + roadside No-Entry & Yield signs */}
+      {showRoadRules && (
+        <>
+          <mesh geometry={oneWayArrowsGeo} raycast={NO_RAYCAST}>
+            <meshBasicMaterial color={theme === "light" ? "#e0f2fe" : "#38bdf8"} />
+          </mesh>
+          <RoadRulesLayer nodes={network.nodes} edges={network.edges} />
+        </>
+      )}
+
+      {/* Optional arterial Bus Corridor route overlay */}
+      {showBusCorridor && (
+        <mesh geometry={busCorridorGeo} raycast={NO_RAYCAST}>
+          <meshBasicMaterial color={theme === "light" ? "#f59e0b" : "#fbbf24"} />
+        </mesh>
+      )}
 
       {/* Selected road highlight */}
       {selectedEdgeGeo && (
@@ -556,8 +638,17 @@ function SceneContent({
         </mesh>
       )}
 
-      {/* Live interpolated M2 instanced vehicles */}
+      {/* Live interpolated M4 Naga 6-class vehicles + curbside parked cars & standby queues */}
       <TrafficLayer simFrameRef={simFrameRef} />
+
+      {/* 18 user-marked tricycle/e-trike standby stations + Bicol Central Station (CBD Bus Terminal) */}
+      {showStationMarkers && (
+        <StationMarkers
+          stations={stations}
+          selectedStationId={selectedStationId}
+          onSelectStation={selectStation}
+        />
+      )}
 
       {/* Extruded flat-shaded buildings (single merged BufferGeometry) */}
       <mesh

@@ -5,6 +5,8 @@ export interface ScenarioVehicleMix {
   readonly motorcycle: number;
   readonly jeepney: number;
   readonly tricycle: number;
+  readonly etrike: number;
+  readonly bus: number;
 }
 
 export type ScenarioEdit =
@@ -41,9 +43,16 @@ export const DEFAULT_SCENARIO_V1: ScenarioConfigV1 = {
   seed: 20260730,
   simSpeed: 1,
   demand: {
-    spawnRatePerMin: 240,
+    spawnRatePerMin: 260,
     maxVehicles: 1000,
-    vehicleMix: { car: 1, motorcycle: 0, jeepney: 0, tricycle: 0 },
+    vehicleMix: {
+      car: 0.24,
+      motorcycle: 0.34,
+      jeepney: 0.13,
+      tricycle: 0.15,
+      etrike: 0.1,
+      bus: 0.04,
+    },
   },
   edits: [],
   controller: "fixed",
@@ -190,11 +199,13 @@ export function migrateScenario(raw: unknown): ScenarioConfigV1 {
   const motorcycle = requireFiniteNumber(mixObj["motorcycle"], 0, "demand.vehicleMix.motorcycle");
   const jeepney = requireFiniteNumber(mixObj["jeepney"], 0, "demand.vehicleMix.jeepney");
   const tricycle = requireFiniteNumber(mixObj["tricycle"], 0, "demand.vehicleMix.tricycle");
+  const etrike = requireFiniteNumber(mixObj["etrike"], 0, "demand.vehicleMix.etrike");
+  const bus = requireFiniteNumber(mixObj["bus"], 0, "demand.vehicleMix.bus");
 
-  if (car < 0 || motorcycle < 0 || jeepney < 0 || tricycle < 0) {
+  if (car < 0 || motorcycle < 0 || jeepney < 0 || tricycle < 0 || etrike < 0 || bus < 0) {
     throw new Error("Invalid scenario field 'demand.vehicleMix': weights must be >= 0.");
   }
-  const sum = car + motorcycle + jeepney + tricycle;
+  const sum = car + motorcycle + jeepney + tricycle + etrike + bus;
   if (!Number.isFinite(sum) || sum <= 0) {
     throw new Error(
       "Invalid scenario field 'demand.vehicleMix': sum of weights must be finite and > 0.",
@@ -205,6 +216,8 @@ export function migrateScenario(raw: unknown): ScenarioConfigV1 {
     motorcycle: motorcycle / sum,
     jeepney: jeepney / sum,
     tricycle: tricycle / sum,
+    etrike: etrike / sum,
+    bus: bus / sum,
   };
 
   const controllerRaw = obj["controller"];

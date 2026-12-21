@@ -1,16 +1,33 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { TrafficSimulation, VEHICLE_BUFFER_STRIDE, VehicleTypeCode } from "@naga/sim-core";
+import {
+  resolveNagaStations,
+  TrafficSimulation,
+  VEHICLE_BUFFER_STRIDE,
+  VehicleTypeCode,
+} from "@naga/sim-core";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 
 import { NetworkFileSchema } from "@/data/schemas";
+import {
+  buildBusCorridorOverlayGeometry,
+  buildMergedRoadsGeometry,
+  buildOneWayArrowsGeometry,
+  paintRoadCongestionColors,
+} from "@/scene/geometryBuilders";
+import {
+  buildNoEntrySignGeometry,
+  buildYieldSignGeometry,
+  computeRoadRuleSigns,
+} from "@/scene/RoadRulesLayer";
 import {
   buildTrafficLightHardwareGeometry,
   computePoleRoadClearanceM,
   computeSignalPlacements,
 } from "@/scene/SignalAssembly";
 import { type InterpolatedPose, TrafficSnapshotInterpolator } from "@/scene/trafficInterpolation";
+import { buildParkedCarGeometry, buildVehicleGeometryForClass } from "@/scene/vehicleModels";
 import { useAppStore } from "@/store/useAppStore";
 import type { WorkerToMainMessage } from "@/worker/simProtocol";
 import { applyWorkerMessage, type LiveSimFrameRef } from "@/worker/useSimulationWorker";
@@ -48,6 +65,10 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       interpolator: new TrafficSnapshotInterpolator(),
       signalLightByNodeId: new Map(),
       signalVersion: 0,
+      curbObstacles: [],
+      obstacleVersion: 0,
+      edgeCongestion: null,
+      congestionVersion: 0,
     };
 
     const store = useAppStore.getState();
@@ -85,6 +106,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       followedInfo: {
         id: 10,
         type: VehicleTypeCode.Car,
+        typeLabel: "Car",
         edgeId: "e1",
         roadName: "Old St",
         lane: 0,
@@ -96,6 +118,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
         rerouteCount: 0,
         inIntersection: false,
         remainingEdges: 2,
+        statusLabel: "Cruising",
       },
       arrivedVehicleId: 10,
     };
@@ -200,6 +223,10 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       avgTravelTimeSec: 30,
       totalReroutes: 0,
       stateHash: 0,
+      fleetCounts: { car: 200, motorcycle: 280, jeepney: 100, tricycle: 120, etrike: 70, bus: 30 },
+      parkedObstacleCount: 40,
+      loadingCount: 12,
+      filteringCount: 8,
     });
     store.setQuality("low");
     expect(useAppStore.getState().maxVehicles).toBe(300);
@@ -262,5 +289,164 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     const hwGeo = buildTrafficLightHardwareGeometry();
     expect(hwGeo.getAttribute("position").count).toBeGreaterThan(100);
     hwGeo.dispose();
+  });
+
+  it("builds valid vertex-colored 3D maquette meshes for all 6 Naga vehicle classes and parked cars (M4)", () => {
+    const classes: VehicleTypeCode[] = [
+      VehicleTypeCode.Car,
+      VehicleTypeCode.Motorcycle,
+      VehicleTypeCode.Jeepney,
+      VehicleTypeCode.Tricycle,
+      VehicleTypeCode.ETrike,
+      VehicleTypeCode.Bus,
+    ];
+
+    for (const cls of classes) {
+      const geo = buildVehicleGeometryForClass(cls);
+      const pos = geo.getAttribute("position");
+      const norm = geo.getAttribute("normal");
+      const col = geo.getAttribute("color");
+      expect(pos.count).toBeGreaterThanOrEqual(36);
+      expect(norm.count).toBe(pos.count);
+      expect(col.count).toBe(pos.count);
+      geo.dispose();
+    }
+
+    for (const momentary of [false, true]) {
+      const parked = buildParkedCarGeometry(momentary);
+      expect(parked.getAttribute("position").count).toBeGreaterThanOrEqual(36);
+      expect(parked.getAttribute("color").count).toBe(parked.getAttribute("position").count);
+      parked.dispose();
+    }
+  });
+
+  it("resolves all 18 Naga standby stations + Bicol Central Station and updates M4 store state cleanly", () => {
+    const netPath = resolve(process.cwd(), "../../data/naga-centro-magsaysay/network.json");
+    const parsed = NetworkFileSchema.parse(JSON.parse(readFileSync(netPath, "utf8")));
+    const stations = resolveNagaStations({
+      version: parsed.version,
+      districtId: parsed.districtId,
+      nodes: parsed.nodes,
+      edges: parsed.edges,
+      pois: parsed.pois,
+    });
+
+    expect(stations.length).toBe(19);
+    expect(stations.filter((s) => s.kind === "bus_terminal").length).toBe(1);
+    expect(stations.filter((s) => s.kind === "tricycle_etrike_station").length).toBe(18);
+
+    const store = useAppStore.getState();
+    store.setStations(stations);
+    store.selectStation("sta-sm-south");
+    expect(useAppStore.getState().selectedStationId).toBe("sta-sm-south");
+    expect(useAppStore.getState().selectedEdgeId).toBeNull();
+    expect(useAppStore.getState().selectedNodeId).toBeNull();
+
+    store.setSpawnRatePerMin(260);
+    store.setTimeOfDay("late_night");
+    expect(useAppStore.getState().timeOfDay).toBe("late_night");
+    expect(useAppStore.getState().spawnRatePerMin).toBe(80);
+    store.setTimeOfDay("morning_rush");
+    expect(useAppStore.getState().spawnRatePerMin).toBe(260);
+
+    store.setEnableCurbParking(false);
+    expect(useAppStore.getState().enableCurbParking).toBe(false);
+    store.setEnableCurbParking(true);
+    expect(useAppStore.getState().enableCurbParking).toBe(true);
+    store.selectStation(null);
+  });
+
+  it("builds one-way asphalt arrows, bus corridor overlay, and No-Entry / Yield roadside signs cleanly", () => {
+    const netPath = resolve(process.cwd(), "../../data/naga-centro-magsaysay/network.json");
+    const parsed = NetworkFileSchema.parse(JSON.parse(readFileSync(netPath, "utf8")));
+
+    const arrowsGeo = buildOneWayArrowsGeometry(parsed.edges);
+    expect(arrowsGeo.getAttribute("position").count).toBeGreaterThan(300);
+    arrowsGeo.dispose();
+
+    // Short one-way streets (e.g. 6-11 m links) must still receive painted directional arrows (Codex Low #2)
+    const shortOneWay = parsed.edges.filter((e) => e.oneway && e.lengthM < 12);
+    expect(shortOneWay.length).toBeGreaterThan(0);
+    const shortArrowGeo = buildOneWayArrowsGeometry(shortOneWay);
+    expect(shortArrowGeo.getAttribute("position").count).toBeGreaterThanOrEqual(
+      shortOneWay.length * 3,
+    );
+    shortArrowGeo.dispose();
+
+    const busGeo = buildBusCorridorOverlayGeometry(parsed.edges);
+    expect(busGeo.getAttribute("position").count).toBeGreaterThan(500);
+    busGeo.dispose();
+
+    const signs = computeRoadRuleSigns(parsed.nodes, parsed.edges);
+    expect(signs.noEntry.length).toBeGreaterThan(30);
+    expect(signs.yieldSigns.length).toBeGreaterThan(20);
+
+    // No-Entry sign must place its white prohibition bar strictly on the front (+X) face (Codex Medium #5)
+    const noEntryGeo = buildNoEntrySignGeometry();
+    const nePos = noEntryGeo.getAttribute("position") as THREE.BufferAttribute;
+    const neCol = noEntryGeo.getAttribute("color") as THREE.BufferAttribute;
+    expect(nePos.count).toBe(neCol.count);
+    let whiteVerts = 0;
+    let redRearVerts = 0;
+    for (let i = 0; i < nePos.count; i++) {
+      const x = nePos.getX(i);
+      const r = neCol.getX(i);
+      const g = neCol.getY(i);
+      const b = neCol.getZ(i);
+      if (r > 0.85 && g > 0.85 && b > 0.85) {
+        whiteVerts += 1;
+        expect(x).toBeGreaterThan(0);
+      }
+      if (r > 0.5 && g < 0.2 && x < -0.001) {
+        redRearVerts += 1;
+      }
+    }
+    expect(whiteVerts).toBeGreaterThan(0);
+    expect(redRearVerts).toBe(0);
+    noEntryGeo.dispose();
+
+    // Yield sign triangle must point strictly DOWN (apex at y ≈ 2.55 - 0.62, flat top at y ≈ 2.55 + 0.31)
+    const yieldGeo = buildYieldSignGeometry();
+    const yPos = yieldGeo.getAttribute("position") as THREE.BufferAttribute;
+    const yCol = yieldGeo.getAttribute("color") as THREE.BufferAttribute;
+    expect(yPos.count).toBe(yCol.count);
+    let minTriY = Infinity;
+    let maxTriY = -Infinity;
+    for (let i = 0; i < yPos.count; i++) {
+      const r = yCol.getX(i);
+      const g = yCol.getY(i);
+      if (r > 0.5 && g < 0.2) {
+        const y = yPos.getY(i);
+        if (y < minTriY) minTriY = y;
+        if (y > maxTriY) maxTriY = y;
+      }
+    }
+    // Downward-pointing equilateral triangle centered at y = 2.55 has lower reach (~0.62) > upper reach (~0.31)
+    expect(2.55 - minTriY).toBeGreaterThan(maxTriY - 2.55 + 0.2);
+    expect(minTriY).toBeCloseTo(2.55 - 0.62, 2);
+    expect(maxTriY).toBeCloseTo(2.55 + 0.31, 2);
+    yieldGeo.dispose();
+
+    // Verify dynamic live road congestion vertex coloring (empty vs free vs jammed)
+    const roads = buildMergedRoadsGeometry(parsed.edges.slice(0, 4));
+    expect(roads.edgeVertexRanges.length).toBe(4);
+    const congestion = new Uint8Array([0, 40, 140, 240]);
+    paintRoadCongestionColors(
+      roads.geometry,
+      roads.edgeVertexRanges,
+      congestion,
+      "#46546a",
+      "dark",
+      true,
+    );
+    const colAttr = roads.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const r0 = roads.edgeVertexRanges[0];
+    const r3 = roads.edgeVertexRanges[3];
+    expect(r0 && r3).toBeTruthy();
+    if (r0 && r3) {
+      // Edge 3 (jammed crimson #f43f5e) must have much higher red channel than Edge 0 (neutral asphalt)
+      expect(colAttr.getX(r3.startVertex)).toBeGreaterThan(colAttr.getX(r0.startVertex) + 0.4);
+    }
+    roads.geometry.dispose();
   });
 });

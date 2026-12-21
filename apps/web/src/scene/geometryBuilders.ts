@@ -1,3 +1,4 @@
+import { isBusCorridorEdge, laneRightOffset, samplePolylinePose } from "@naga/sim-core";
 import * as THREE from "three";
 
 import type { BuildingData, ContextRoad, EdgeData, Point2D, WaterPolygon } from "@/data/schemas";
@@ -69,19 +70,31 @@ function appendRibbonQuad(
   return true;
 }
 
+export interface EdgeVertexRange {
+  readonly startVertex: number;
+  readonly vertexCount: number;
+}
+
 /**
  * Merge all directed simulation road strips into one BufferGeometry for a single draw call,
- * returning a triangle-index -> edgeId table for exact directional click picking.
+ * returning both `triangleToEdgeId` (exact click picking) and `edgeVertexRanges` + a dynamic
+ * `color` buffer for zero-draw-call live congestion coloring.
  */
 export function buildMergedRoadsGeometry(
   edges: readonly EdgeData[],
   elevation = 0.14,
-): { geometry: THREE.BufferGeometry; triangleToEdgeId: string[] } {
+): {
+  geometry: THREE.BufferGeometry;
+  triangleToEdgeId: string[];
+  edgeVertexRanges: EdgeVertexRange[];
+} {
   const positions: number[] = [];
   const normals: number[] = [];
   const triangleToEdgeId: string[] = [];
+  const edgeVertexRanges: EdgeVertexRange[] = [];
 
   for (const edge of edges) {
+    const startVertex = positions.length / 3;
     const halfWidth = edge.lanes * edge.laneWidthM * 0.5;
     // Two-way streets sit strictly right of centerline; one-way streets center on centerline.
     const rightShift = edge.oneway ? 0 : halfWidth;
@@ -106,13 +119,84 @@ export function buildMergedRoadsGeometry(
         triangleToEdgeId.push(edge.id, edge.id);
       }
     }
+    const endVertex = positions.length / 3;
+    edgeVertexRanges.push({ startVertex, vertexCount: endVertex - startVertex });
   }
+
+  const totalVerts = positions.length / 3;
+  const colors = new Float32Array(totalVerts * 3);
+  colors.fill(1);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geo.computeBoundingSphere();
-  return { geometry: geo, triangleToEdgeId };
+  return { geometry: geo, triangleToEdgeId, edgeVertexRanges };
+}
+
+const CONGESTION_PALETTE = {
+  light: {
+    free: new THREE.Color("#0f766e"), // Teal
+    moderate: new THREE.Color("#d97706"), // Amber
+    heavy: new THREE.Color("#ea580c"), // Orange-red
+    jam: new THREE.Color("#be123c"), // Crimson-magenta
+  },
+  dark: {
+    free: new THREE.Color("#14b8a6"), // Bright teal
+    moderate: new THREE.Color("#f59e0b"), // Warm amber
+    heavy: new THREE.Color("#fb923c"), // Vivid orange
+    jam: new THREE.Color("#f43f5e"), // Bright crimson-rose
+  },
+} as const;
+
+const BASE_ROAD_SCRATCH = new THREE.Color();
+
+/**
+ * Updates per-edge vertex colors on the single merged road geometry in-place (`< 0.2 ms`, 0 extra draw calls).
+ * Color-blind-safe progression: neutral asphalt (empty) -> Teal (free) -> Amber (moderate) -> Orange (heavy) -> Crimson (jam).
+ */
+export function paintRoadCongestionColors(
+  geometry: THREE.BufferGeometry,
+  edgeVertexRanges: readonly EdgeVertexRange[],
+  congestion: Uint8Array | null,
+  baseRoadHex: string,
+  theme: "light" | "dark",
+  enabled: boolean,
+): void {
+  const attr = geometry.getAttribute("color") as THREE.BufferAttribute | undefined;
+  if (!attr) return;
+  const arr = attr.array as Float32Array;
+  BASE_ROAD_SCRATCH.set(baseRoadHex);
+  const ramp = CONGESTION_PALETTE[theme];
+
+  for (let ei = 0; ei < edgeVertexRanges.length; ei++) {
+    const range = edgeVertexRanges[ei];
+    if (!range || range.vertexCount === 0) continue;
+
+    let col = BASE_ROAD_SCRATCH;
+    if (enabled && congestion && ei < congestion.length) {
+      const level = congestion[ei] ?? 0;
+      if (level > 0) {
+        if (level <= 85) col = ramp.free;
+        else if (level <= 150) col = ramp.moderate;
+        else if (level <= 205) col = ramp.heavy;
+        else col = ramp.jam;
+      }
+    }
+
+    const r = col.r;
+    const g = col.g;
+    const b = col.b;
+    const start = range.startVertex * 3;
+    const end = (range.startVertex + range.vertexCount) * 3;
+    for (let k = start; k < end; k += 3) {
+      arr[k] = r;
+      arr[k + 1] = g;
+      arr[k + 2] = b;
+    }
+  }
+  attr.needsUpdate = true;
 }
 
 /** Merge road centerlines/lane dividers as thin raised strips for readability. */
@@ -321,6 +405,130 @@ export function buildMergedWaterGeometry(
       // Keep triangulator order so (x, elevation, -y) triangles face +Y upward.
       positions.push(p0[0], elevation, -p0[1], p1[0], elevation, -p1[1], p2[0], elevation, -p2[1]);
       normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Builds crisp painted directional arrows on the asphalt of every `edge.oneway === true` street
+ * in a single merged BufferGeometry (1 draw call for all one-way roads across Naga).
+ */
+export function buildOneWayArrowsGeometry(
+  edges: readonly EdgeData[],
+  elevation = 0.19,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const pose = { x: 0, y: 0, ux: 1, uy: 0 };
+
+  const pushArrow = (cx: number, cy: number, ux: number, uy: number) => {
+    // Unit right vector in 2D map coords (+x East, +y North)
+    const rx = uy;
+    const ry = -ux;
+
+    // Tail shaft from -1.9 m to +0.2 m, half-width 0.24 m
+    const tailAx = cx - ux * 1.9;
+    const tailAy = cy - uy * 1.9;
+    const tailBx = cx + ux * 0.2;
+    const tailBy = cy + uy * 0.2;
+    appendRibbonQuad(positions, normals, tailAx, tailAy, tailBx, tailBy, 0.24, 0, elevation);
+
+    // Wide arrowhead triangle from +0.05 m (half-width 0.85 m) to tip at +2.05 m
+    const baseL_x = cx + ux * 0.05 - rx * 0.85;
+    const baseL_y = cy + uy * 0.05 - ry * 0.85;
+    const baseR_x = cx + ux * 0.05 + rx * 0.85;
+    const baseR_y = cy + uy * 0.05 + ry * 0.85;
+    const tip_x = cx + ux * 2.05;
+    const tip_y = cy + uy * 2.05;
+
+    // CCW in 2D -> +Y normal in Three.js (x, elevation, -y)
+    positions.push(
+      baseL_x,
+      elevation,
+      -baseL_y,
+      baseR_x,
+      elevation,
+      -baseR_y,
+      tip_x,
+      elevation,
+      -tip_y,
+    );
+    normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+  };
+
+  for (const edge of edges) {
+    if (!edge.oneway || edge.lengthM < 3) continue;
+    const usableStart = Math.max(edge.startOffsetM + 3.5, 4.5);
+    const usableEnd = edge.lengthM - Math.max(edge.stopLineOffsetM + 4.5, 5.5);
+    const span = usableEnd - usableStart;
+    const sampleDistances: number[] = [];
+    if (span < 12) {
+      sampleDistances.push(edge.lengthM * 0.5);
+    } else {
+      const count = Math.max(1, Math.min(8, Math.floor(span / 34) + 1));
+      for (let k = 0; k < count; k++) {
+        sampleDistances.push(usableStart + ((k + 0.5) / count) * span);
+      }
+    }
+
+    for (let lane = 0; lane < edge.lanes; lane++) {
+      const rightOff = laneRightOffset(lane, edge.lanes, edge.laneWidthM, true);
+      for (let di = 0; di < sampleDistances.length; di++) {
+        const s = sampleDistances[di];
+        if (s === undefined) continue;
+        samplePolylinePose(edge.points, edge.segLengths, edge.segUnits, s, rightOff, pose);
+        pushArrow(pose.x, pose.y, pose.ux, pose.uy);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Builds a single-draw-call amber edge accent along Naga's designated arterial bus corridor
+ * (`isBusCorridorEdge`) so visitors can toggle and inspect the exact passable CBD bus network.
+ */
+export function buildBusCorridorOverlayGeometry(
+  edges: readonly EdgeData[],
+  elevation = 0.165,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+
+  for (const edge of edges) {
+    if (!isBusCorridorEdge(edge)) continue;
+    const halfWidth = edge.lanes * edge.laneWidthM * 0.5;
+    const outerRight = edge.oneway ? halfWidth - 0.18 : halfWidth * 2 - 0.18;
+    const pts = edge.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (!a || !b) continue;
+      appendRibbonQuad(positions, normals, a[0], a[1], b[0], b[1], 0.34, outerRight, elevation);
+      if (edge.oneway) {
+        appendRibbonQuad(
+          positions,
+          normals,
+          a[0],
+          a[1],
+          b[0],
+          b[1],
+          0.34,
+          -(halfWidth - 0.18),
+          elevation,
+        );
+      }
     }
   }
 
