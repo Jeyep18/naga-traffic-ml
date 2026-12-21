@@ -6,6 +6,14 @@ export {
   type MobilInput,
 } from "./idm";
 export { laneRightOffset, samplePolylinePose, type SampledPose } from "./kinematics";
+export {
+  isBusCorridorEdge,
+  NAGA_BUS_CORRIDOR_TARGETS,
+  NAGA_DEFAULT_FLEET_MIX,
+  resolveNagaStations,
+  TIME_OF_DAY_LIST,
+  TIME_OF_DAY_PROFILES,
+} from "./nagaLocalData";
 export { SeededRng } from "./prng";
 export { findRoute, type RoutableEdge } from "./router";
 export {
@@ -19,7 +27,11 @@ export {
 export { SignalController } from "./signals";
 export {
   type ControlType,
+  type CurbObstacleSnapshot,
+  type FleetCounts,
+  type FleetMixWeights,
   type InvariantViolation,
+  type NagaStandbyStation,
   type PhaseArbitration,
   type Point2D,
   type Provenance,
@@ -34,9 +46,12 @@ export {
   type SimSignalConfig,
   type SimSignalPhase,
   type SimTurnMovement,
+  type TimeOfDayId,
+  type TimeOfDayProfile,
   type TurnType,
   VEHICLE_BUFFER_STRIDE,
   VEHICLE_PROFILES,
+  VEHICLE_TYPE_COUNT,
   type VehicleInspectInfo,
   type VehicleProfile,
   VehicleStateFlags,

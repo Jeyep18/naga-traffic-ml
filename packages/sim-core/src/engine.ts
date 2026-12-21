@@ -1,24 +1,34 @@
 /**
- * Pure TypeScript, deterministic 2D traffic microsimulation engine.
+ * Pure TypeScript, deterministic 2D traffic microsimulation engine (M4 Local Naga Traffic).
  *
  * Guarantees enforced on every fixed 0.1 s tick:
  * - Zero Math.random, zero transcendental Math.* calls, zero **, zero DOM globals.
  * - Fixed dtSec = 0.1 s enforced at construction.
- * - Continuous finite-body tracking across approach -> turn movement -> exit seams:
- *   vehicles retain trailing occupancy & conflict reservations until their rear bumper clears.
- * - Zero vehicle overlaps (cross-bucket span & conflict checks + hard clearance clamps).
- * - Zero red-light runs (final edges terminate before stopLineS; non-final crossings require green).
- * - Strict legal entry lane for every turn movement (no cross-lane fallback jumps).
- * - Strict vehicle conservation: totalSpawned === activeVehicles.length + totalArrived.
+ * - Continuous finite-body tracking across approach -> turn movement -> exit seams.
+ * - Six Naga vehicle classes: Car, Motorcycle (sub-lane side-filtering), Jeepney (curbside stops),
+ *   Tricycle & E-Trike (18 user-marked Naga standby stations), and CBD Bus (Bicol Central Station routes).
+ * - Momentary & indefinite curbside parked vehicles that slow or divert passing traffic.
+ * - True 2D (longitudinal + lateral band) zero-overlap invariant, zero red-light runs,
+ *   strict legal entry lane for every turn, and strict vehicle conservation.
  */
 
 import { computeIdmAcceleration, evaluateMobilLaneChange, type IdmParams } from "./idm";
 import { laneRightOffset, samplePolylinePose, type SampledPose } from "./kinematics";
+import {
+  isBusCorridorEdge,
+  NAGA_BUS_CORRIDOR_TARGETS,
+  resolveNagaStations,
+  TIME_OF_DAY_PROFILES,
+} from "./nagaLocalData";
 import { SeededRng } from "./prng";
 import { findRoute, type RoutableEdge } from "./router";
 import { SignalController } from "./signals";
 import {
+  type CurbObstacleSnapshot,
+  type FleetCounts,
+  type FleetMixWeights,
   type InvariantViolation,
+  type NagaStandbyStation,
   type SignalRuntimeState,
   type SimEdge,
   type SimMetrics,
@@ -26,6 +36,7 @@ import {
   type SimNode,
   type SimOptions,
   type SimTurnMovement,
+  type TimeOfDayId,
   VEHICLE_BUFFER_STRIDE,
   VEHICLE_PROFILES,
   type VehicleInspectInfo,
@@ -38,9 +49,31 @@ const FIXED_DT_SEC = 0.1;
 const HARD_MIN_GAP_M = 0.35;
 const MANDATORY_LC_DIST_M = 120.0;
 const LANE_CHANGE_COOLDOWN_TICKS = 20;
-const REROUTE_WAIT_THRESHOLD_TICKS = 250; // 25 s stopped before trial-and-error congestion reroute
-const WRONG_LANE_REROUTE_TICKS = 80; // 8 s blocked in wrong turn lane before taking a legal turn
-const MAX_REROUTES_PER_TRIP = 4;
+const REROUTE_WAIT_THRESHOLD_TICKS = 180; // 18 s stopped off-signal before trial-and-error congestion reroute
+const WRONG_LANE_REROUTE_TICKS = 60; // 6 s blocked in wrong turn lane before taking a legal turn / shift
+const MAX_REROUTES_PER_TRIP = 6;
+
+const LATERAL_SLEW_MPS = 2.2;
+const SIDE_FILTER_LAT_M = 1.62; // Right-edge/curbside motorcycle filtering offset (0.32 m clearance from 1.8 m car)
+const CURB_PARKED_LAT_M = 1.68; // Curb/sidewalk-edge offset for parked cars (latMin = +0.78 m)
+const STATION_STANDBY_LAT_M = 2.12; // Sidewalk-edge standby queue offset (latMin >= +1.39 m, clear of moving lanes)
+const SPATIAL_CELL_M = 12;
+
+interface SpatialEntry {
+  readonly vehicleId: number; // > 0 for active vehicles, 0 for stationary curb obstacles
+  readonly obstacleId: number;
+  x: number;
+  y: number;
+  ux: number;
+  uy: number;
+  speed: number;
+  readonly halfL: number;
+  readonly halfW: number;
+  cellMinX: number;
+  cellMaxX: number;
+  cellMinY: number;
+  cellMaxY: number;
+}
 
 interface CompiledMovement {
   readonly index: number;
@@ -53,14 +86,10 @@ interface CompiledMovement {
 
 interface CompiledEdge extends RoutableEdge {
   readonly data: SimEdge;
-  readonly stopLineS: number;
+  stopLineS: number;
   readonly entryOffsetS: number;
 }
 
-/**
- * Segment previously traversed by a vehicle's front bumper that its rear body (`[s - L, s]`)
- * still physically overlaps. Ordered newest-first (index 0 directly precedes the current segment).
- */
 type TrailSegment =
   | {
       readonly kind: "edge";
@@ -68,6 +97,7 @@ type TrailSegment =
       readonly lane: number;
       readonly entryS: number;
       readonly exitS: number;
+      readonly lateralOffsetM: number;
     }
   | {
       readonly kind: "movement";
@@ -76,12 +106,34 @@ type TrailSegment =
       readonly lengthM: number;
     };
 
-/** Physical span of a vehicle (head or trailing body) along a single lane or movement. */
+/** Physical 2D span of a vehicle (or curb obstacle) along a single lane or movement. */
 interface SegmentSpan {
-  readonly vehicle: VehicleInternal;
+  readonly vehicle: VehicleInternal | null;
+  readonly obstacleId: number;
+  readonly speed: number;
   readonly backS: number;
   readonly frontS: number;
+  readonly latMin: number;
+  readonly latMax: number;
   readonly isTrailing: boolean;
+  readonly isObstacle: boolean;
+}
+
+interface CurbObstacleInternal {
+  readonly id: number;
+  readonly kind: CurbObstacleSnapshot["kind"];
+  readonly edgeIdx: number;
+  readonly lane: number;
+  readonly s: number;
+  readonly lengthM: number;
+  readonly widthM: number;
+  readonly lateralOffsetM: number;
+  readonly stationId: string | null;
+  remainingTicks: number; // -1 for indefinite / permanent station standby
+  x: number;
+  y: number;
+  ux: number;
+  uy: number;
 }
 
 interface CrossingRecord {
@@ -111,7 +163,15 @@ interface VehicleInternal {
   speed: number;
   accel: number;
 
-  /** Trailing segments still overlapped by the rear of this vehicle's body (`[s - L, s]`). */
+  /** Deterministic lateral offset (m) relative to lane centerline (+ right/curb, - left). */
+  lateralOffsetM: number;
+  targetLateralOffsetM: number;
+
+  /** Planned curbside passenger stop position on current edge (for Jeepneys & station Trikes), or -1. */
+  plannedStopS: number;
+  stopDwellTicks: number;
+  stopCompletedOnEdge: boolean;
+
   trail: TrailSegment[];
 
   x: number;
@@ -122,14 +182,15 @@ interface VehicleInternal {
 
   laneChangeCooldown: number;
   edgeWaitTicks: number;
+  /** Monotonic ticks frozen at < 0.25 m/s (never reset by failed reroutes; resets only on real forward motion). */
+  stuckTicks: number;
+  boxStuckTicks: number;
   wrongLaneWaitTicks: number;
   totalWaitTicks: number;
   rerouteCount: number;
-  /** Driver's personal discovered edge penalties (local knowledge, no bird's-eye traffic view). */
   knownPenalties: Map<number, number>;
 }
 
-/** Deterministic FNV-1a 32-bit hash helpers (including exact IEEE-754 float64 bit mixing). */
 const HASH_F64_BUF = new ArrayBuffer(8);
 const HASH_F64_VIEW = new DataView(HASH_F64_BUF);
 
@@ -145,11 +206,83 @@ function fnvMixInt(hash: number, val: number): number {
 }
 
 function fnvMixFloat64(hash: number, val: number): number {
-  // Normalize -0 to +0 for canonical bit representation
   HASH_F64_VIEW.setFloat64(0, val === 0 ? 0 : val, true);
   let h = fnvMixInt(hash, HASH_F64_VIEW.getInt32(0, true));
   h = fnvMixInt(h, HASH_F64_VIEW.getInt32(4, true));
   return h;
+}
+
+function lateralBandsOverlap(aMin: number, aMax: number, bMin: number, bMax: number): boolean {
+  return aMin < bMax - 0.0005 && bMin < aMax - 0.0005;
+}
+
+/**
+ * Pure IEEE-754 2D Oriented Bounding Box (SAT) penetration depth (m).
+ * Uses only `+ - * /` and `Math.abs` (zero trig, zero Math.sqrt).
+ * Returns `> 0` iff the two physical footprints strictly intersect, `<= 0` if separated.
+ */
+function obbPenetrationM(
+  ax: number,
+  ay: number,
+  aux: number,
+  auy: number,
+  aHL: number,
+  aHW: number,
+  bx: number,
+  by: number,
+  bux: number,
+  buy: number,
+  bHL: number,
+  bHW: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  // Fast bounding-box pre-reject before projecting 4 SAT axes
+  const maxReach = aHL + aHW + bHL + bHW;
+  if (Math.abs(dx) > maxReach || Math.abs(dy) > maxReach) return -1;
+
+  // Right vectors in 2D map coords (+x East, +y North): r = (uy, -ux)
+  const arx = auy;
+  const ary = -aux;
+  const brx = buy;
+  const bry = -bux;
+
+  // Axis 1: aFwd = (aux, auy)
+  let cDist = Math.abs(dx * aux + dy * auy);
+  let aProj = aHL;
+  let bProj = bHL * Math.abs(bux * aux + buy * auy) + bHW * Math.abs(brx * aux + bry * auy);
+  let minPen = aProj + bProj - cDist;
+  if (minPen <= 0) return minPen;
+
+  // Axis 2: aRight = (arx, ary)
+  cDist = Math.abs(dx * arx + dy * ary);
+  aProj = aHW;
+  bProj = bHL * Math.abs(bux * arx + buy * ary) + bHW * Math.abs(brx * arx + bry * ary);
+  let pen = aProj + bProj - cDist;
+  if (pen <= 0) return pen;
+  if (pen < minPen) minPen = pen;
+
+  // Axis 3: bFwd = (bux, buy)
+  cDist = Math.abs(dx * bux + dy * buy);
+  aProj = aHL * Math.abs(aux * bux + auy * buy) + aHW * Math.abs(arx * bux + ary * buy);
+  bProj = bHL;
+  pen = aProj + bProj - cDist;
+  if (pen <= 0) return pen;
+  if (pen < minPen) minPen = pen;
+
+  // Axis 4: bRight = (brx, bry)
+  cDist = Math.abs(dx * brx + dy * bry);
+  aProj = aHL * Math.abs(aux * brx + auy * bry) + aHW * Math.abs(arx * brx + ary * bry);
+  bProj = bHW;
+  pen = aProj + bProj - cDist;
+  if (pen <= 0) return pen;
+  if (pen < minPen) minPen = pen;
+
+  return minPen;
+}
+
+function spatialCellKey(cx: number, cy: number): number {
+  return ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
 }
 
 export class TrafficSimulation {
@@ -157,12 +290,18 @@ export class TrafficSimulation {
   readonly seed: number;
   private maxVehicles: number;
   private spawnRatePerMin: number;
+  private timeOfDay: TimeOfDayId;
+  private fleetMix: FleetMixWeights;
+  private enableCurbParking: boolean;
+  private readonly enableLocalBehaviors: boolean;
 
   private readonly rng: SeededRng;
   readonly signals: SignalController;
 
+  private readonly network: SimNetwork;
   private readonly nodes: readonly SimNode[];
   private readonly edges: CompiledEdge[];
+  private readonly arterialEdges: RoutableEdge[];
   private readonly edgeIndexById: Map<string, number>;
   private readonly nodeIndexById: Map<string, number>;
   private readonly outgoingByNode: number[][];
@@ -171,10 +310,30 @@ export class TrafficSimulation {
   private readonly movementsByEdgePair: Map<string, CompiledMovement[]>;
   private readonly movementByExactLane: Map<string, CompiledMovement>;
 
-  // POI-biased origin/destination node weights
-  private readonly odNodeIndices: number[];
-  private readonly odWeights: number[];
-  private readonly odTotalWeight: number;
+  // Resolved M4 Naga standby stations & CBD Bus Terminal anchors
+  readonly stations: readonly NagaStandbyStation[];
+  private readonly trikeStationNodeIndices: number[] = [];
+  private readonly trikeStationEdgeIndices: Set<number> = new Set();
+  private readonly trikeStationStopSByEdge: Map<number, number> = new Map();
+  private readonly busTerminalNodeIdx: number = -1;
+  private readonly busCorridorNodeIndices: number[] = [];
+
+  // Time-of-day weighted origin and destination pools
+  private odNodeIndices: number[] = [];
+  private originWeights: number[] = [];
+  private originTotalWeight = 0;
+  private destWeights: number[] = [];
+  private destTotalWeight = 0;
+
+  // Dynamic & indefinite curbside obstacles (parked cars + station standby trikes/e-trikes)
+  private curbObstacles: CurbObstacleInternal[] = [];
+  private curbObstaclesVersion = 0;
+  private nextObstacleId = 1;
+  private parkableEdgeIndices: number[] = [];
+
+  // Live 2D physical OBB spatial index preventing any cross-lane / corner / bend physical penetration
+  private spatialCells: Map<number, SpatialEntry[]> = new Map();
+  private spatialByVehicleId: Map<number, SpatialEntry> = new Map();
 
   private vehicles: VehicleInternal[] = [];
   private nextVehicleId = 1;
@@ -188,8 +347,8 @@ export class TrafficSimulation {
   private redLightViolations = 0;
   private lastTickCrossings: CrossingRecord[] = [];
 
-  // Scratch pose reused inside hot loop to avoid GC churn
   private readonly scratchPose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+  private readonly checkPose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
 
   constructor(network: SimNetwork, options: SimOptions) {
     const requestedDt = options.dtSec ?? FIXED_DT_SEC;
@@ -202,7 +361,15 @@ export class TrafficSimulation {
     this.seed = options.seed >>> 0;
     this.maxVehicles = Math.max(1, Math.floor(options.maxVehicles));
     this.spawnRatePerMin = Math.max(0, options.spawnRatePerMin);
+    this.timeOfDay = options.timeOfDay ?? "morning_rush";
+    const profileMix = TIME_OF_DAY_PROFILES[this.timeOfDay].fleetMix;
+    this.fleetMix = this.normalizeMix({ ...profileMix, ...options.fleetMix });
+    const isNagaDistrict = network.districtId.includes("naga");
+    this.enableLocalBehaviors = options.enableLocalBehaviors ?? isNagaDistrict;
+    this.enableCurbParking = options.enableCurbParking ?? isNagaDistrict;
+
     this.rng = new SeededRng(this.seed);
+    this.network = network;
     this.nodes = network.nodes;
     this.signals = new SignalController(network.nodes, this.dtSec);
 
@@ -216,6 +383,7 @@ export class TrafficSimulation {
     }
 
     this.edges = [];
+    this.arterialEdges = [];
     this.edgeIndexById = new Map();
     for (let i = 0; i < network.edges.length; i++) {
       const e = network.edges[i];
@@ -223,7 +391,6 @@ export class TrafficSimulation {
       const fromIdx = this.nodeIndexById.get(e.fromNode) ?? -1;
       const toIdx = this.nodeIndexById.get(e.toNode) ?? -1;
 
-      // Match pipeline movement endpoints exactly (clamping only degenerate synthetic edges)
       let entryOffsetS = Math.max(0, e.startOffsetM);
       let stopLineS = e.lengthM - Math.max(0, e.stopLineOffsetM);
       if (stopLineS <= entryOffsetS + 0.5) {
@@ -231,24 +398,42 @@ export class TrafficSimulation {
         stopLineS = e.lengthM * 0.8;
       }
 
+      const baseTime = e.lengthM / (e.maxSpeedMps > 0.5 ? e.maxSpeedMps : 0.5);
       const ce: CompiledEdge = {
         index: i,
         data: e,
         fromNodeIdx: fromIdx,
         toNodeIdx: toIdx,
-        baseTravelTimeSec: e.lengthM / (e.maxSpeedMps > 0.5 ? e.maxSpeedMps : 0.5),
+        baseTravelTimeSec: baseTime,
         closed: false,
         stopLineS,
         entryOffsetS,
       };
       this.edges.push(ce);
+
+      // Strict arterial bus corridor subgraph so 11.2 m CBD buses stay exclusively on wide passable avenues
+      const isBusAllowed = isNagaDistrict ? isBusCorridorEdge(e) : true;
+      this.arterialEdges.push({
+        index: i,
+        fromNodeIdx: fromIdx,
+        toNodeIdx: toIdx,
+        baseTravelTimeSec: baseTime,
+        closed: !isBusAllowed,
+      });
+
       this.edgeIndexById.set(e.id, i);
       if (fromIdx >= 0) {
         this.outgoingByNode[fromIdx]?.push(i);
       }
+      // Keep curb parking off very short links and narrow 1-lane bus corridors so heavy coaches stay fluid
+      const allowCurbParkingHere =
+        stopLineS - entryOffsetS >= 52 && e.highway !== "trunk" && !(isBusAllowed && e.lanes === 1);
+      if (allowCurbParkingHere) {
+        this.parkableEdgeIndices.push(i);
+      }
     }
 
-    // Compile all explicit turn movements & integer conflict lookup sets
+    // Compile all explicit turn movements & symmetric integer conflict sets
     this.movements = [];
     this.movementsByEdgePair = new Map();
     this.movementByExactLane = new Map();
@@ -285,7 +470,6 @@ export class TrafficSimulation {
       }
     }
 
-    // Populate symmetric integer conflict sets
     for (let i = 0; i < this.movements.length; i++) {
       const cm = this.movements[i];
       if (!cm) continue;
@@ -298,9 +482,312 @@ export class TrafficSimulation {
       }
     }
 
-    // Build POI-biased origin/destination weights across all nodes with outgoing edges
-    const weightByNode = new Float64Array(network.nodes.length);
-    for (let i = 0; i < network.nodes.length; i++) {
+    // Augment centerline conflict sets with true finite-width 2D swept OBB clearance checks,
+    // and ensure skewed approach stop lines never protrude into cross-movements.
+    this.augmentPhysicalMovementConflicts();
+    this.adjustStopLinesForMovementClearance();
+
+    // Resolve the 18 user-marked tricycle/e-trike standby stations + Bicol Central Station
+    this.stations = this.enableLocalBehaviors ? resolveNagaStations(network) : [];
+    for (let i = 0; i < this.stations.length; i++) {
+      const st = this.stations[i];
+      if (!st) continue;
+      const nIdx = this.nodeIndexById.get(st.nodeId);
+      const eIdx = this.edgeIndexById.get(st.edgeId);
+      if (st.kind === "bus_terminal" && nIdx !== undefined) {
+        this.busTerminalNodeIdx = nIdx;
+      } else if (st.kind === "tricycle_etrike_station") {
+        if (nIdx !== undefined) this.trikeStationNodeIndices.push(nIdx);
+        if (eIdx !== undefined) {
+          this.trikeStationEdgeIndices.add(eIdx);
+          this.trikeStationStopSByEdge.set(eIdx, st.sOnEdge);
+        }
+      }
+    }
+
+    // Snap CBD bus corridor endpoints strictly to nodes that lie on the bus corridor subgraph
+    if (this.busTerminalNodeIdx >= 0) {
+      for (let i = 0; i < NAGA_BUS_CORRIDOR_TARGETS.length; i++) {
+        const pt = NAGA_BUS_CORRIDOR_TARGETS[i];
+        if (!pt) continue;
+        const nearest = this.findNearestConnectedNode(pt[0], pt[1], true);
+        if (nearest >= 0 && nearest !== this.busTerminalNodeIdx) {
+          this.busCorridorNodeIndices.push(nearest);
+        }
+      }
+    }
+
+    this.rebuildOdPools();
+    this.rebuildCurbObstacles();
+    this.rebuildPhysicalGrid();
+  }
+
+  /**
+   * Augments centerline `conflictsWith` sets with true finite-width 2D OBB swept-envelope checks
+   * at every junction so non-intersecting narrow or curved movements that would brush physically
+   * never enter the junction simultaneously and lock face-to-face.
+   */
+  private augmentPhysicalMovementConflicts(): void {
+    const movsByNode = new Map<number, CompiledMovement[]>();
+    for (let i = 0; i < this.movements.length; i++) {
+      const cm = this.movements[i];
+      if (!cm) continue;
+      const list = movsByNode.get(cm.nodeIdx);
+      if (list) list.push(cm);
+      else movsByNode.set(cm.nodeIdx, [cm]);
+    }
+
+    const poseA: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+    const poseB: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+    const sampleMovement = (cm: CompiledMovement): SampledPose[] => {
+      const len = cm.data.lengthM;
+      const steps = Math.max(2, Math.min(8, Math.ceil(len / 1.8)));
+      const out: SampledPose[] = [];
+      for (let k = 0; k <= steps; k++) {
+        const s = (len * k) / steps;
+        const p: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+        samplePolylinePose(cm.data.points, cm.data.segLengths, cm.data.segUnits, s, 0, p);
+        out.push(p);
+      }
+      return out;
+    };
+
+    // Representative swept envelope half-extents for turning/crossing movements (covers 6.8 m jeepney
+    // and 4.4 m car turning arcs so opposing left turns never enter the box simultaneously and lock).
+    // Clean opposing straight lanes on two-way streets are skipped below.
+    const sweepHL = 2.6;
+    const sweepHW = 1.15;
+
+    for (const list of movsByNode.values()) {
+      if (list.length < 2) continue;
+      const samples = list.map((cm) => sampleMovement(cm));
+
+      for (let i = 0; i < list.length; i++) {
+        const mA = list[i];
+        const sA = samples[i];
+        if (!mA || !sA) continue;
+        const setA = mA.conflictsWithIdx as Set<number>;
+
+        for (let j = i + 1; j < list.length; j++) {
+          const mB = list[j];
+          const sB = samples[j];
+          if (!mB || !sB) continue;
+          if (setA.has(mB.index)) continue;
+          // Same-approach parallel lanes going to the exact same exit edge move in parallel
+          if (mA.fromEdgeIdx === mB.fromEdgeIdx && mA.toEdgeIdx === mB.toEdgeIdx) continue;
+          // Opposing straight movements on clean two-way streets stay non-conflicting unless a
+          // real 6.8 m x 2.1 m vehicle envelope genuinely overlaps on a jogged/bent junction.
+          const pA0 = sA[0];
+          const pB0 = sB[0];
+          const isOpposingStraight =
+            mA.data.turnType === "straight" &&
+            mB.data.turnType === "straight" &&
+            pA0 !== undefined &&
+            pB0 !== undefined &&
+            pA0.ux * pB0.ux + pA0.uy * pB0.uy < -0.7;
+          const hl = isOpposingStraight ? 2.1 : sweepHL;
+          const hw = isOpposingStraight ? 0.95 : sweepHW;
+          const penThresh = isOpposingStraight ? 0.12 : -0.18;
+
+          let touches = false;
+          for (let ai = 0; ai < sA.length && !touches; ai++) {
+            const pa = sA[ai];
+            if (!pa) continue;
+            poseA.x = pa.x;
+            poseA.y = pa.y;
+            poseA.ux = pa.ux;
+            poseA.uy = pa.uy;
+            for (let bi = 0; bi < sB.length; bi++) {
+              const pb = sB[bi];
+              if (!pb) continue;
+              poseB.x = pb.x;
+              poseB.y = pb.y;
+              poseB.ux = pb.ux;
+              poseB.uy = pb.uy;
+              if (
+                obbPenetrationM(
+                  poseA.x,
+                  poseA.y,
+                  poseA.ux,
+                  poseA.uy,
+                  hl,
+                  hw,
+                  poseB.x,
+                  poseB.y,
+                  poseB.ux,
+                  poseB.uy,
+                  hl,
+                  hw,
+                ) > penThresh
+              ) {
+                touches = true;
+                break;
+              }
+            }
+          }
+
+          if (touches) {
+            setA.add(mB.index);
+            (mB.conflictsWithIdx as Set<number>).add(mA.index);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Pulls back `edge.stopLineS` slightly (up to 2.5 m) on skewed real-world approaches where a
+   * vehicle waiting behind the nominal stop line would physically poke into a crossing movement.
+   */
+  private adjustStopLinesForMovementClearance(): void {
+    const movsByNode = new Map<number, CompiledMovement[]>();
+    for (let i = 0; i < this.movements.length; i++) {
+      const cm = this.movements[i];
+      if (!cm) continue;
+      const list = movsByNode.get(cm.nodeIdx);
+      if (list) list.push(cm);
+      else movsByNode.set(cm.nodeIdx, [cm]);
+    }
+
+    const edgePose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+    const movPose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+
+    for (let ei = 0; ei < this.edges.length; ei++) {
+      const edge = this.edges[ei];
+      if (!edge) continue;
+      const nodeMovs = movsByNode.get(edge.toNodeIdx);
+      if (!nodeMovs || nodeMovs.length < 2) continue;
+
+      const minAllowedStopS = edge.entryOffsetS + 1.8;
+      if (edge.stopLineS <= minAllowedStopS) continue;
+
+      const origStopS = edge.stopLineS;
+      for (let stepBack = 0; stepBack <= 5; stepBack++) {
+        const candStopS = origStopS - stepBack * 0.5;
+        if (candStopS < minAllowedStopS) break;
+
+        let encroaches = false;
+        for (let lane = 0; lane < edge.data.lanes && !encroaches; lane++) {
+          const rightOff = laneRightOffset(
+            lane,
+            edge.data.lanes,
+            edge.data.laneWidthM,
+            edge.data.oneway,
+          );
+          const centerS = Math.max(0, candStopS - 2.2);
+          samplePolylinePose(
+            edge.data.points,
+            edge.data.segLengths,
+            edge.data.segUnits,
+            centerS,
+            rightOff,
+            edgePose,
+          );
+
+          for (let mi = 0; mi < nodeMovs.length && !encroaches; mi++) {
+            const cm = nodeMovs[mi];
+            if (!cm || cm.fromEdgeIdx === edge.index) continue;
+            const steps = 4;
+            for (let k = 1; k <= steps; k++) {
+              const ms = (cm.data.lengthM * k) / steps;
+              samplePolylinePose(
+                cm.data.points,
+                cm.data.segLengths,
+                cm.data.segUnits,
+                ms,
+                0,
+                movPose,
+              );
+              if (
+                obbPenetrationM(
+                  edgePose.x,
+                  edgePose.y,
+                  edgePose.ux,
+                  edgePose.uy,
+                  2.2,
+                  1.02,
+                  movPose.x,
+                  movPose.y,
+                  movPose.ux,
+                  movPose.uy,
+                  2.2,
+                  1.02,
+                ) > -0.1
+              ) {
+                encroaches = true;
+                break;
+              }
+            }
+          }
+        }
+
+        if (!encroaches) {
+          edge.stopLineS = candStopS;
+          break;
+        }
+        if (stepBack === 5) {
+          edge.stopLineS = candStopS;
+        }
+      }
+    }
+  }
+
+  private normalizeMix(raw: FleetMixWeights): FleetMixWeights {
+    const car = Math.max(0, raw.car);
+    const motorcycle = Math.max(0, raw.motorcycle);
+    const jeepney = Math.max(0, raw.jeepney);
+    const tricycle = Math.max(0, raw.tricycle);
+    const etrike = Math.max(0, raw.etrike);
+    const bus = Math.max(0, raw.bus);
+    const sum = car + motorcycle + jeepney + tricycle + etrike + bus;
+    if (sum <= 0) {
+      return { car: 1, motorcycle: 0, jeepney: 0, tricycle: 0, etrike: 0, bus: 0 };
+    }
+    return {
+      car: car / sum,
+      motorcycle: motorcycle / sum,
+      jeepney: jeepney / sum,
+      tricycle: tricycle / sum,
+      etrike: etrike / sum,
+      bus: bus / sum,
+    };
+  }
+
+  private findNearestConnectedNode(tx: number, ty: number, requireBusCorridor = false): number {
+    let bestIdx = -1;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.nodes.length; i++) {
+      const n = this.nodes[i];
+      const outs = this.outgoingByNode[i];
+      if (!n || !outs || outs.length === 0) continue;
+      if (requireBusCorridor) {
+        let hasBusOut = false;
+        for (let k = 0; k < outs.length; k++) {
+          const eIdx = outs[k];
+          if (eIdx !== undefined && this.arterialEdges[eIdx] && !this.arterialEdges[eIdx].closed) {
+            hasBusOut = true;
+            break;
+          }
+        }
+        if (!hasBusOut) continue;
+      }
+      const dx = n.x - tx;
+      const dy = n.y - ty;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  private rebuildOdPools(): void {
+    const profile = TIME_OF_DAY_PROFILES[this.timeOfDay];
+    const oWeights = new Float64Array(this.nodes.length);
+    const dWeights = new Float64Array(this.nodes.length);
+
+    for (let i = 0; i < this.nodes.length; i++) {
       const outs = this.outgoingByNode[i];
       if (!outs || outs.length === 0) continue;
       let baseW = 0.35;
@@ -310,29 +797,517 @@ export class TrafficSimulation {
           baseW += 0.45;
         }
       }
-      weightByNode[i] = baseW;
+      oWeights[i] = baseW;
+      dWeights[i] = baseW;
     }
-    for (let i = 0; i < network.pois.length; i++) {
-      const poi = network.pois[i];
+
+    for (let i = 0; i < this.network.pois.length; i++) {
+      const poi = this.network.pois[i];
       if (!poi) continue;
       const nIdx = this.nodeIndexById.get(poi.nearestNodeId);
-      if (nIdx !== undefined && (this.outgoingByNode[nIdx]?.length ?? 0) > 0) {
-        weightByNode[nIdx] = (weightByNode[nIdx] ?? 0) + poi.weight * 1.5;
-      }
+      if (nIdx === undefined || (this.outgoingByNode[nIdx]?.length ?? 0) === 0) continue;
+      const oBoost = profile.originCategoryBoost[poi.category] ?? 1.0;
+      const dBoost = profile.destCategoryBoost[poi.category] ?? 1.0;
+      oWeights[nIdx] = (oWeights[nIdx] ?? 0) + poi.weight * 1.5 * oBoost;
+      dWeights[nIdx] = (dWeights[nIdx] ?? 0) + poi.weight * 1.5 * dBoost;
     }
 
     this.odNodeIndices = [];
-    this.odWeights = [];
-    let sumW = 0;
-    for (let i = 0; i < network.nodes.length; i++) {
-      const w = weightByNode[i] ?? 0;
-      if (w > 0) {
+    this.originWeights = [];
+    this.destWeights = [];
+    let oSum = 0;
+    let dSum = 0;
+    for (let i = 0; i < this.nodes.length; i++) {
+      const ow = oWeights[i] ?? 0;
+      const dw = dWeights[i] ?? 0;
+      if (ow > 0 || dw > 0) {
         this.odNodeIndices.push(i);
-        this.odWeights.push(w);
-        sumW += w;
+        this.originWeights.push(ow);
+        this.destWeights.push(dw);
+        oSum += ow;
+        dSum += dw;
       }
     }
-    this.odTotalWeight = sumW;
+    this.originTotalWeight = oSum;
+    this.destTotalWeight = dSum;
+  }
+
+  private rebuildCurbObstacles(): void {
+    this.curbObstacles = [];
+    this.rebuildStationStandbyQueues();
+    this.rebuildParkedCars();
+  }
+
+  /** Updates ONLY the 18 station standby queues (e.g. daytime 3/bay vs late-night 1/bay) without touching parked cars. */
+  private rebuildStationStandbyQueues(): void {
+    const keptParked = this.curbObstacles.filter(
+      (o) => o.kind !== "station_standby_trike" && o.kind !== "station_standby_etrike",
+    );
+    this.curbObstacles = keptParked;
+    this.curbObstaclesVersion += 1;
+    if (!this.enableLocalBehaviors) {
+      this.rebuildPhysicalGrid();
+      return;
+    }
+
+    const standbyPerBay = this.timeOfDay === "late_night" ? 1 : 3;
+    for (let i = 0; i < this.stations.length; i++) {
+      const st = this.stations[i];
+      if (!st || st.kind !== "tricycle_etrike_station" || st.standbyCapacity <= 0) continue;
+      const edgeIdx = this.edgeIndexById.get(st.edgeId);
+      if (edgeIdx === undefined) continue;
+      const edge = this.edges[edgeIdx];
+      if (!edge) continue;
+
+      const count = Math.min(st.standbyCapacity, standbyPerBay);
+      for (let k = 0; k < count; k++) {
+        const sPos = Math.min(
+          edge.stopLineS - 5.0,
+          Math.max(edge.entryOffsetS + 5.0, st.sOnEdge - k * 3.8),
+        );
+        if (sPos <= edge.entryOffsetS + 3.0 || sPos >= edge.stopLineS - 3.0) continue;
+        const isETrike = (i + k) % 3 === 0;
+        const len = isETrike ? 2.7 : 2.6;
+        const wid = isETrike ? 1.35 : 1.45;
+        this.tryAddCurbObstacleChecked(
+          isETrike ? "station_standby_etrike" : "station_standby_trike",
+          edgeIdx,
+          sPos,
+          len,
+          wid,
+          STATION_STANDBY_LAT_M,
+          st.id,
+          -1,
+        );
+      }
+    }
+    this.rebuildPhysicalGrid();
+  }
+
+  /** Rebuilds ONLY indefinite & momentary parked cars without disturbing station standby queues. */
+  private rebuildParkedCars(): void {
+    this.curbObstacles = this.curbObstacles.filter(
+      (o) => o.kind !== "parked_indefinite" && o.kind !== "parked_momentary",
+    );
+    this.curbObstaclesVersion += 1;
+    if (
+      !this.enableLocalBehaviors ||
+      !this.enableCurbParking ||
+      this.parkableEdgeIndices.length === 0
+    ) {
+      this.rebuildPhysicalGrid();
+      return;
+    }
+
+    const targetIndefinite = Math.min(34, Math.floor(this.parkableEdgeIndices.length * 0.14));
+    const usedEdges = new Set<number>(this.trikeStationEdgeIndices);
+    let attempts = 0;
+    let placed = 0;
+
+    while (placed < targetIndefinite && attempts < targetIndefinite * 5) {
+      attempts += 1;
+      const eIdx = this.parkableEdgeIndices[this.rng.nextInt(this.parkableEdgeIndices.length)];
+      if (eIdx === undefined || usedEdges.has(eIdx)) continue;
+      const edge = this.edges[eIdx];
+      if (!edge) continue;
+      const span = edge.stopLineS - edge.entryOffsetS;
+      if (span < 42) continue;
+
+      const sPos = edge.entryOffsetS + 16 + this.rng.nextFloat() * Math.max(4, span - 32);
+      if (!this.isSpotClearOfVehicles(eIdx, 0, sPos, 6.0)) continue;
+      if (
+        !this.tryAddCurbObstacleChecked(
+          "parked_indefinite",
+          eIdx,
+          sPos,
+          4.4,
+          1.8,
+          CURB_PARKED_LAT_M,
+          null,
+          -1,
+        )
+      ) {
+        continue;
+      }
+      usedEdges.add(eIdx);
+      placed += 1;
+    }
+
+    const targetMomentary = Math.min(12, Math.floor(this.parkableEdgeIndices.length * 0.06));
+    for (let m = 0; m < targetMomentary; m++) {
+      this.trySpawnMomentaryParkedCar();
+    }
+    this.rebuildPhysicalGrid();
+  }
+
+  private tryAddCurbObstacleChecked(
+    kind: CurbObstacleSnapshot["kind"],
+    edgeIdx: number,
+    s: number,
+    lengthM: number,
+    widthM: number,
+    lateralOffsetM: number,
+    stationId: string | null,
+    remainingTicks: number,
+  ): boolean {
+    const edge = this.edges[edgeIdx];
+    if (!edge) return false;
+    const rightOff =
+      laneRightOffset(0, edge.data.lanes, edge.data.laneWidthM, edge.data.oneway) + lateralOffsetM;
+    const centerS = Math.max(0, s - lengthM * 0.5);
+    samplePolylinePose(
+      edge.data.points,
+      edge.data.segLengths,
+      edge.data.segUnits,
+      centerS,
+      rightOff,
+      this.scratchPose,
+    );
+    // Ensure a newly spawned parked car never physically overlaps an active vehicle on ANY edge
+    const halfL = lengthM * 0.5 + 0.15;
+    const halfW = widthM * 0.5 + 0.15;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v) continue;
+      if (
+        obbPenetrationM(
+          this.scratchPose.x,
+          this.scratchPose.y,
+          this.scratchPose.ux,
+          this.scratchPose.uy,
+          halfL,
+          halfW,
+          v.x,
+          v.y,
+          v.ux,
+          v.uy,
+          v.profile.lengthM * 0.5,
+          v.profile.widthM * 0.5,
+        ) > 0
+      ) {
+        return false;
+      }
+    }
+    this.addCurbObstacle(
+      kind,
+      edgeIdx,
+      s,
+      lengthM,
+      widthM,
+      lateralOffsetM,
+      stationId,
+      remainingTicks,
+    );
+    return true;
+  }
+
+  private addCurbObstacle(
+    kind: CurbObstacleSnapshot["kind"],
+    edgeIdx: number,
+    s: number,
+    lengthM: number,
+    widthM: number,
+    lateralOffsetM: number,
+    stationId: string | null,
+    remainingTicks: number,
+  ): void {
+    const edge = this.edges[edgeIdx];
+    if (!edge) return;
+    const rightOff =
+      laneRightOffset(0, edge.data.lanes, edge.data.laneWidthM, edge.data.oneway) + lateralOffsetM;
+    const centerS = Math.max(0, s - lengthM * 0.5);
+    samplePolylinePose(
+      edge.data.points,
+      edge.data.segLengths,
+      edge.data.segUnits,
+      centerS,
+      rightOff,
+      this.scratchPose,
+    );
+
+    this.curbObstacles.push({
+      id: this.nextObstacleId++,
+      kind,
+      edgeIdx,
+      lane: 0,
+      s,
+      lengthM,
+      widthM,
+      lateralOffsetM,
+      stationId,
+      remainingTicks,
+      x: this.scratchPose.x,
+      y: this.scratchPose.y,
+      ux: this.scratchPose.ux,
+      uy: this.scratchPose.uy,
+    });
+    this.curbObstaclesVersion += 1;
+  }
+
+  private trySpawnMomentaryParkedCar(): boolean {
+    if (!this.enableCurbParking || this.parkableEdgeIndices.length === 0) return false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const eIdx = this.parkableEdgeIndices[this.rng.nextInt(this.parkableEdgeIndices.length)];
+      if (eIdx === undefined) continue;
+      const edge = this.edges[eIdx];
+      if (!edge) continue;
+      const span = edge.stopLineS - edge.entryOffsetS;
+      if (span < 42) continue;
+
+      const sPos = edge.entryOffsetS + 16 + this.rng.nextFloat() * Math.max(4, span - 32);
+      if (!this.isSpotClearOfVehicles(eIdx, 0, sPos, 10.0)) continue;
+      let conflict = false;
+      for (let i = 0; i < this.curbObstacles.length; i++) {
+        const obs = this.curbObstacles[i];
+        if (obs && obs.edgeIdx === eIdx && Math.abs(obs.s - sPos) < 12) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) continue;
+
+      const dwellTicks = 180 + this.rng.nextInt(280); // 18-46 s momentary stop
+      if (
+        this.tryAddCurbObstacleChecked(
+          "parked_momentary",
+          eIdx,
+          sPos,
+          4.4,
+          1.8,
+          CURB_PARKED_LAT_M,
+          null,
+          dwellTicks,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private stepCurbObstacles(): void {
+    if (!this.enableCurbParking) return;
+    let momentaryCount = 0;
+    let changed = false;
+    const kept: CurbObstacleInternal[] = [];
+    for (let i = 0; i < this.curbObstacles.length; i++) {
+      const obs = this.curbObstacles[i];
+      if (!obs) continue;
+      if (obs.remainingTicks < 0) {
+        kept.push(obs);
+        continue;
+      }
+      obs.remainingTicks -= 1;
+      if (obs.remainingTicks > 0) {
+        kept.push(obs);
+        if (obs.kind === "parked_momentary") momentaryCount += 1;
+      } else {
+        changed = true;
+      }
+    }
+    this.curbObstacles = kept;
+    if (changed) {
+      this.curbObstaclesVersion += 1;
+    }
+
+    // Periodically rotate momentary drop-off cars (every 30 ticks = 3 s)
+    if (this.tick % 30 === 0 && momentaryCount < 12) {
+      if (this.trySpawnMomentaryParkedCar()) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.rebuildPhysicalGrid();
+    }
+  }
+
+  private insertSpatialEntry(entry: SpatialEntry): void {
+    const reach = entry.halfL + entry.halfW + 0.25;
+    const minX = Math.floor((entry.x - reach) / SPATIAL_CELL_M);
+    const maxX = Math.floor((entry.x + reach) / SPATIAL_CELL_M);
+    const minY = Math.floor((entry.y - reach) / SPATIAL_CELL_M);
+    const maxY = Math.floor((entry.y + reach) / SPATIAL_CELL_M);
+    entry.cellMinX = minX;
+    entry.cellMaxX = maxX;
+    entry.cellMinY = minY;
+    entry.cellMaxY = maxY;
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cy = minY; cy <= maxY; cy++) {
+        const key = spatialCellKey(cx, cy);
+        const bucket = this.spatialCells.get(key);
+        if (bucket) bucket.push(entry);
+        else this.spatialCells.set(key, [entry]);
+      }
+    }
+  }
+
+  private removeSpatialEntryFromCells(entry: SpatialEntry): void {
+    for (let cx = entry.cellMinX; cx <= entry.cellMaxX; cx++) {
+      for (let cy = entry.cellMinY; cy <= entry.cellMaxY; cy++) {
+        const bucket = this.spatialCells.get(spatialCellKey(cx, cy));
+        if (!bucket) continue;
+        const idx = bucket.indexOf(entry);
+        if (idx >= 0) {
+          const last = bucket.pop();
+          if (last !== undefined && idx < bucket.length) {
+            bucket[idx] = last;
+          }
+        }
+      }
+    }
+  }
+
+  private rebuildPhysicalGrid(): void {
+    this.spatialCells.clear();
+    this.spatialByVehicleId.clear();
+
+    for (let i = 0; i < this.curbObstacles.length; i++) {
+      const obs = this.curbObstacles[i];
+      if (!obs) continue;
+      this.insertSpatialEntry({
+        vehicleId: 0,
+        obstacleId: obs.id,
+        x: obs.x,
+        y: obs.y,
+        ux: obs.ux,
+        uy: obs.uy,
+        speed: 0,
+        halfL: obs.lengthM * 0.5,
+        halfW: obs.widthM * 0.5,
+        cellMinX: 0,
+        cellMaxX: -1,
+        cellMinY: 0,
+        cellMaxY: -1,
+      });
+    }
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v) continue;
+      const entry: SpatialEntry = {
+        vehicleId: v.id,
+        obstacleId: 0,
+        x: v.x,
+        y: v.y,
+        ux: v.ux,
+        uy: v.uy,
+        speed: v.speed,
+        halfL: v.profile.lengthM * 0.5,
+        halfW: v.profile.widthM * 0.5,
+        cellMinX: 0,
+        cellMaxX: -1,
+        cellMinY: 0,
+        cellMaxY: -1,
+      };
+      this.spatialByVehicleId.set(v.id, entry);
+      this.insertSpatialEntry(entry);
+    }
+  }
+
+  private upsertVehicleInGrid(v: VehicleInternal): void {
+    const existing = this.spatialByVehicleId.get(v.id);
+    if (existing) {
+      const reach = existing.halfL + existing.halfW + 0.25;
+      const minX = Math.floor((v.x - reach) / SPATIAL_CELL_M);
+      const maxX = Math.floor((v.x + reach) / SPATIAL_CELL_M);
+      const minY = Math.floor((v.y - reach) / SPATIAL_CELL_M);
+      const maxY = Math.floor((v.y + reach) / SPATIAL_CELL_M);
+      existing.x = v.x;
+      existing.y = v.y;
+      existing.ux = v.ux;
+      existing.uy = v.uy;
+      existing.speed = v.speed;
+      if (
+        minX === existing.cellMinX &&
+        maxX === existing.cellMaxX &&
+        minY === existing.cellMinY &&
+        maxY === existing.cellMaxY
+      ) {
+        return;
+      }
+      this.removeSpatialEntryFromCells(existing);
+      this.insertSpatialEntry(existing);
+      return;
+    }
+    const entry: SpatialEntry = {
+      vehicleId: v.id,
+      obstacleId: 0,
+      x: v.x,
+      y: v.y,
+      ux: v.ux,
+      uy: v.uy,
+      speed: v.speed,
+      halfL: v.profile.lengthM * 0.5,
+      halfW: v.profile.widthM * 0.5,
+      cellMinX: 0,
+      cellMaxX: -1,
+      cellMinY: 0,
+      cellMaxY: -1,
+    };
+    this.spatialByVehicleId.set(v.id, entry);
+    this.insertSpatialEntry(entry);
+  }
+
+  private removeVehicleFromGrid(vehicleId: number): void {
+    const existing = this.spatialByVehicleId.get(vehicleId);
+    if (!existing) return;
+    this.removeSpatialEntryFromCells(existing);
+    this.spatialByVehicleId.delete(vehicleId);
+  }
+
+  /**
+   * Independent 2D physical footprint clearance check against all other active vehicles and curb obstacles.
+   * Uses pure arithmetic 4-axis SAT (`obbPenetrationM`) on the spatial grid.
+   */
+  private isPhysicalPoseClear(
+    selfVehicleId: number,
+    x: number,
+    y: number,
+    ux: number,
+    uy: number,
+    halfL: number,
+    halfW: number,
+    marginM = 0.005,
+    maxOtherSpeedMps = Infinity,
+  ): boolean {
+    const padHL = halfL + marginM;
+    const padHW = halfW + marginM;
+    const reach = padHL + padHW + 0.5;
+    const minX = Math.floor((x - reach) / SPATIAL_CELL_M);
+    const maxX = Math.floor((x + reach) / SPATIAL_CELL_M);
+    const minY = Math.floor((y - reach) / SPATIAL_CELL_M);
+    const maxY = Math.floor((y + reach) / SPATIAL_CELL_M);
+
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cy = minY; cy <= maxY; cy++) {
+        const bucket = this.spatialCells.get(spatialCellKey(cx, cy));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const other = bucket[bi];
+          if (!other || other.vehicleId === selfVehicleId) continue;
+          if (other.speed > maxOtherSpeedMps) continue;
+          if (
+            obbPenetrationM(
+              x,
+              y,
+              ux,
+              uy,
+              padHL,
+              padHW,
+              other.x,
+              other.y,
+              other.ux,
+              other.uy,
+              other.halfL,
+              other.halfW,
+            ) > 0
+          ) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
   }
 
   setMaxVehicles(maxVehicles: number): void {
@@ -343,18 +1318,60 @@ export class TrafficSimulation {
     this.spawnRatePerMin = Math.max(0, ratePerMin);
   }
 
+  setTimeOfDay(profileId: TimeOfDayId): void {
+    this.timeOfDay = profileId;
+    const prof = TIME_OF_DAY_PROFILES[profileId];
+    this.fleetMix = this.normalizeMix(prof.fleetMix);
+    this.rebuildOdPools();
+    this.rebuildStationStandbyQueues();
+  }
+
+  setCurbParkingEnabled(enabled: boolean): void {
+    if (this.enableCurbParking === enabled) return;
+    this.enableCurbParking = enabled;
+    if (!enabled) {
+      this.curbObstacles = this.curbObstacles.filter(
+        (o) => o.kind !== "parked_indefinite" && o.kind !== "parked_momentary",
+      );
+      this.curbObstaclesVersion += 1;
+      this.rebuildPhysicalGrid();
+    } else {
+      this.rebuildParkedCars();
+    }
+  }
+
+  getCurbObstaclesVersion(): number {
+    return this.curbObstaclesVersion;
+  }
+
+  getCurbObstacles(): CurbObstacleSnapshot[] {
+    return this.curbObstacles.map((o) => ({
+      id: o.id,
+      kind: o.kind,
+      edgeId: this.edges[o.edgeIdx]?.data.id ?? "unknown",
+      x: o.x,
+      y: o.y,
+      ux: o.ux,
+      uy: o.uy,
+      lengthM: o.lengthM,
+      widthM: o.widthM,
+      stationId: o.stationId,
+    }));
+  }
+
   /** Advance simulation by exactly one fixed timestep (`dtSec = 0.1 s`). */
   step(): void {
     this.tick += 1;
     this.lastTickCrossings = [];
 
-    // 1. Step fixed-time traffic signals
+    // 1. Step fixed-time traffic signals & momentary curb-parking timers
     this.signals.step(this.dtSec);
+    this.stepCurbObstacles();
 
-    // 2. Spawn new trips up to active vehicle cap (tracking queuedDemand honestly when capped)
+    // 2. Spawn new trips up to active vehicle cap
     this.spawnVehicles();
 
-    // 3. Build deterministic occupancy tables covering BOTH vehicle heads AND trailing bodies
+    // 3. Build deterministic 2D occupancy tables covering vehicles (head + trail) & curb obstacles
     const edgeLaneSpans = new Map<number, SegmentSpan[]>();
     const movementSpans = new Map<number, SegmentSpan[]>();
     const activeMovementsByNode = new Map<number, Set<number>>();
@@ -367,7 +1384,7 @@ export class TrafficSimulation {
       edgeHeadOccupants,
     );
 
-    // 4. Evaluate MOBIL lane changes on multi-lane edges (only rebuild tables if a lane change occurred)
+    // 4. Evaluate MOBIL lane changes on multi-lane edges
     const changedLanes = this.stepLaneChanges(edgeLaneSpans, edgeHeadOccupants);
     if (changedLanes > 0) {
       edgeLaneSpans.clear();
@@ -382,7 +1399,7 @@ export class TrafficSimulation {
       );
     }
 
-    // 5. Advance vehicles inside intersections FIRST so they clear space and update trailing spans
+    // 5. Advance vehicles inside intersections FIRST
     const arrivedIds = new Set<number>();
     const justExitedMovementIds = new Set<number>();
     if (movementSpans.size > 0) {
@@ -393,7 +1410,6 @@ export class TrafficSimulation {
         justExitedMovementIds,
       );
 
-      // Refresh spans after movement updates so approach vehicles see exact updated rear overhangs
       edgeLaneSpans.clear();
       movementSpans.clear();
       activeMovementsByNode.clear();
@@ -406,7 +1422,7 @@ export class TrafficSimulation {
       );
     }
 
-    // 6. Advance vehicles on road edges (front-to-back per lane, honoring trailing overhangs from ALL turns)
+    // 6. Advance vehicles on road edges (with motorcycle side-filtering, jeepney stops, curb passing)
     this.stepEdgeVehicles(
       edgeLaneSpans,
       movementSpans,
@@ -415,13 +1431,14 @@ export class TrafficSimulation {
       arrivedIds,
     );
 
-    // 7. Remove arrived vehicles & update conservation counters
+    // 7. Remove genuinely arrived vehicles & update conservation counters
     if (arrivedIds.size > 0) {
       const remaining: VehicleInternal[] = [];
       for (let i = 0; i < this.vehicles.length; i++) {
         const v = this.vehicles[i];
         if (!v) continue;
         if (arrivedIds.has(v.id)) {
+          this.removeVehicleFromGrid(v.id);
           this.totalArrived += 1;
           this.totalTravelTimeSec += (this.tick - v.spawnTick) * this.dtSec;
         } else {
@@ -430,20 +1447,8 @@ export class TrafficSimulation {
       }
       this.vehicles = remaining;
     }
-
-    // 8. Prune cleared trailing segments & refresh continuous world coordinates (zero trig!)
-    for (let i = 0; i < this.vehicles.length; i++) {
-      const v = this.vehicles[i];
-      if (!v) continue;
-      this.pruneVehicleTrail(v);
-      this.updateVehiclePose(v);
-    }
   }
 
-  /**
-   * Computes how much of vehicle `v`'s body (`[s - L, s]`) sits inside its current segment
-   * vs each trailing segment, and populates sorted front-to-back span tables.
-   */
   private populateOccupancyTables(
     edgeLaneSpans: Map<number, SegmentSpan[]>,
     movementSpans: Map<number, SegmentSpan[]>,
@@ -470,10 +1475,31 @@ export class TrafficSimulation {
       activeSet.add(movIdx);
     };
 
+    // Register stationary curbside parked cars & station standby queues on lane 0
+    for (let i = 0; i < this.curbObstacles.length; i++) {
+      const obs = this.curbObstacles[i];
+      if (!obs) continue;
+      const halfW = obs.widthM * 0.5;
+      pushEdgeSpan(obs.edgeIdx, obs.lane, {
+        vehicle: null,
+        obstacleId: obs.id,
+        speed: 0,
+        backS: obs.s - obs.lengthM,
+        frontS: obs.s,
+        latMin: obs.lateralOffsetM - halfW,
+        latMax: obs.lateralOffsetM + halfW,
+        isTrailing: false,
+        isObstacle: true,
+      });
+    }
+
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v) continue;
 
+      const halfW = v.profile.widthM * 0.5;
+      const latMin = v.lateralOffsetM - halfW;
+      const latMax = v.lateralOffsetM + halfW;
       let remBody: number;
 
       if (v.location === "edge") {
@@ -488,9 +1514,14 @@ export class TrafficSimulation {
 
         pushEdgeSpan(v.edgeIdx, v.lane, {
           vehicle: v,
+          obstacleId: 0,
+          speed: v.speed,
           backS: backOnHead,
           frontS: v.s,
+          latMin,
+          latMax,
           isTrailing: false,
+          isObstacle: false,
         });
 
         const hKey = (v.edgeIdx << 4) | v.lane;
@@ -507,35 +1538,51 @@ export class TrafficSimulation {
 
         pushMovSpan(cm.index, cm.nodeIdx, {
           vehicle: v,
+          obstacleId: 0,
+          speed: v.speed,
           backS: backOnHead,
           frontS: v.s,
+          latMin: -halfW,
+          latMax: halfW,
           isTrailing: false,
+          isObstacle: false,
         });
 
         remBody = v.profile.lengthM - headInSeg;
       }
 
-      // Register every trailing segment still touched by the vehicle's rear overhang
       for (let ti = 0; ti < v.trail.length && remBody > 1e-6; ti++) {
         const seg = v.trail[ti];
         if (!seg) break;
         if (seg.kind === "edge") {
           const spanLen = Math.max(0, seg.exitS - seg.entryS);
           const segBack = Math.max(seg.entryS, seg.exitS - remBody);
+          const segLatMin = seg.lateralOffsetM - halfW;
+          const segLatMax = seg.lateralOffsetM + halfW;
           pushEdgeSpan(seg.edgeIdx, seg.lane, {
             vehicle: v,
+            obstacleId: 0,
+            speed: v.speed,
             backS: segBack,
             frontS: seg.exitS,
+            latMin: segLatMin,
+            latMax: segLatMax,
             isTrailing: true,
+            isObstacle: false,
           });
           remBody -= spanLen;
         } else {
           const segBack = Math.max(0, seg.lengthM - remBody);
           pushMovSpan(seg.movementIdx, seg.nodeIdx, {
             vehicle: v,
+            obstacleId: 0,
+            speed: v.speed,
             backS: segBack,
             frontS: seg.lengthM,
+            latMin: -halfW,
+            latMax: halfW,
             isTrailing: true,
+            isObstacle: false,
           });
           remBody -= seg.lengthM;
         }
@@ -549,7 +1596,7 @@ export class TrafficSimulation {
             ? b.frontS - a.frontS
             : b.backS !== a.backS
               ? b.backS - a.backS
-              : a.vehicle.id - b.vehicle.id,
+              : (a.vehicle?.id ?? -a.obstacleId) - (b.vehicle?.id ?? -b.obstacleId),
         );
       }
     };
@@ -589,9 +1636,18 @@ export class TrafficSimulation {
     }
   }
 
+  private getMaxActiveBuses(): number {
+    return Math.max(3, Math.min(10, Math.round(this.maxVehicles * 0.01)));
+  }
+
+  private getMaxActiveJeepneys(): number {
+    return Math.min(55, Math.max(10, Math.round(this.maxVehicles * 0.055)));
+  }
+
   /**
-   * Manually spawn a specific car on a given origin -> destination node pair.
-   * Always picks a lane compatible with the first turn on short origin edges.
+   * Manually spawn a specific vehicle class on an origin -> destination node pair.
+   * Buses use arterial-preferred routing so 11.2 m coaches stay on Naga's main avenues.
+   * Shared fleet admission limits (<= 10 buses, <= 55 jeepneys on local Naga runs) are enforced here.
    */
   spawnTrip(
     originNodeIdx: number,
@@ -600,11 +1656,26 @@ export class TrafficSimulation {
     preferredLane?: number,
   ): number | null {
     if (this.vehicles.length >= this.maxVehicles) return null;
+    if (this.enableLocalBehaviors) {
+      if (
+        type === VehicleTypeCode.Bus &&
+        this.countActiveByType(VehicleTypeCode.Bus) >= this.getMaxActiveBuses()
+      ) {
+        return null;
+      }
+      if (
+        type === VehicleTypeCode.Jeepney &&
+        this.countActiveByType(VehicleTypeCode.Jeepney) >= this.getMaxActiveJeepneys()
+      ) {
+        return null;
+      }
+    }
     const vid = this.nextVehicleId;
+    const routeEdges = type === VehicleTypeCode.Bus ? this.arterialEdges : this.edges;
     const route = findRoute(
       this.nodes.length,
       this.outgoingByNode,
-      this.edges,
+      routeEdges,
       originNodeIdx,
       destNodeIdx,
       null,
@@ -622,7 +1693,6 @@ export class TrafficSimulation {
     const startS = Math.min(edge.stopLineS - 0.6, edge.entryOffsetS + profile.lengthM);
     if (startS <= edge.entryOffsetS * 0.5 || startS >= edge.stopLineS - 0.1) return null;
 
-    // Collect candidate lanes; prefer lanes that legally serve route[0] -> route[1]
     const nextEdgeIdx = route[1];
     const candidateLanes: number[] = [];
 
@@ -638,7 +1708,6 @@ export class TrafficSimulation {
           }
         }
       }
-      // Only allow spawning into a non-turn lane if the edge is long enough (>= 50 m) to merge
       if (edge.stopLineS - startS >= 50) {
         for (let l = 0; l < edge.data.lanes; l++) {
           if (!candidateLanes.includes(l)) candidateLanes.push(l);
@@ -649,10 +1718,41 @@ export class TrafficSimulation {
     }
 
     let chosenLane = -1;
+    const halfLen = profile.lengthM * 0.5;
+    const halfW = profile.widthM * 0.5;
+    const centerS = Math.max(0, startS - halfLen);
     for (let i = 0; i < candidateLanes.length; i++) {
       const lane = candidateLanes[i];
       if (lane === undefined) continue;
-      if (this.isSpawnSpotClear(firstEdgeIdx, lane, startS, profile.lengthM + profile.s0)) {
+      if (!this.isSpotClearOfVehicles(firstEdgeIdx, lane, startS, profile.lengthM + profile.s0)) {
+        continue;
+      }
+      const rightOff = laneRightOffset(
+        lane,
+        edge.data.lanes,
+        edge.data.laneWidthM,
+        edge.data.oneway,
+      );
+      samplePolylinePose(
+        edge.data.points,
+        edge.data.segLengths,
+        edge.data.segUnits,
+        centerS,
+        rightOff,
+        this.checkPose,
+      );
+      if (
+        this.isPhysicalPoseClear(
+          vid,
+          this.checkPose.x,
+          this.checkPose.y,
+          this.checkPose.ux,
+          this.checkPose.uy,
+          halfLen,
+          halfW,
+          0.08,
+        )
+      ) {
         chosenLane = lane;
         break;
       }
@@ -676,6 +1776,11 @@ export class TrafficSimulation {
       s: startS,
       speed: initialSpeed,
       accel: 0,
+      lateralOffsetM: 0,
+      targetLateralOffsetM: 0,
+      plannedStopS: -1,
+      stopDwellTicks: 0,
+      stopCompletedOnEdge: false,
       trail: [],
       x: 0,
       y: 0,
@@ -684,18 +1789,63 @@ export class TrafficSimulation {
       stateFlags: VehicleStateFlags.None,
       laneChangeCooldown: 10,
       edgeWaitTicks: 0,
+      stuckTicks: 0,
+      boxStuckTicks: 0,
       wrongLaneWaitTicks: 0,
       totalWaitTicks: 0,
       rerouteCount: 0,
       knownPenalties: new Map(),
     };
+    this.assignEdgeStopPlan(vehicle, edge);
     this.updateVehiclePose(vehicle);
+    this.upsertVehicleInGrid(vehicle);
     this.vehicles.push(vehicle);
     this.totalSpawned += 1;
     return vid;
   }
 
-  private isSpawnSpotClear(
+  /**
+   * Plans deterministic curbside passenger stops for Jeepneys ("para po!" anywhere along long curb lanes)
+   * and station pickups for Tricycles / E-Trikes passing one of the 18 user-marked Naga standby stations.
+   */
+  private assignEdgeStopPlan(v: VehicleInternal, edge: CompiledEdge): void {
+    v.plannedStopS = -1;
+    v.stopDwellTicks = 0;
+    v.stopCompletedOnEdge = false;
+    if (!this.enableLocalBehaviors) return;
+
+    const span = edge.stopLineS - edge.entryOffsetS;
+    if (v.type === VehicleTypeCode.Jeepney && v.lane === 0 && span >= 55) {
+      // ~28% chance a jeepney pulls over mid-block along a long Naga corridor to load/unload
+      if (this.rng.nextFloat() < 0.28) {
+        const stopS = edge.entryOffsetS + 20 + this.rng.nextFloat() * Math.max(6, span - 38);
+        if (stopS > v.s + 14 && stopS < edge.stopLineS - 14) {
+          v.plannedStopS = stopS;
+          v.stopDwellTicks = 45 + this.rng.nextInt(45); // 4.5 - 9.0 s boarding dwell
+        }
+      }
+    } else if (
+      (v.type === VehicleTypeCode.Tricycle || v.type === VehicleTypeCode.ETrike) &&
+      v.lane === 0 &&
+      this.trikeStationEdgeIndices.has(edge.index) &&
+      span >= 24
+    ) {
+      // Tricycles / e-trikes pause right at the resolved bay distance (`sOnEdge`) for that standby station
+      const resolvedBayS = this.trikeStationStopSByEdge.get(edge.index);
+      if (resolvedBayS !== undefined && this.rng.nextFloat() < 0.45) {
+        const stopS = Math.min(
+          edge.stopLineS - 5.5,
+          Math.max(edge.entryOffsetS + 4.5, resolvedBayS),
+        );
+        if (stopS > v.s + 6 && stopS < edge.stopLineS - 4.5) {
+          v.plannedStopS = stopS;
+          v.stopDwellTicks = 40 + this.rng.nextInt(50); // 4.0 - 9.0 s passenger pickup
+        }
+      }
+    }
+  }
+
+  private isSpotClearOfVehicles(
     edgeIdx: number,
     lane: number,
     spawnS: number,
@@ -712,7 +1862,6 @@ export class TrafficSimulation {
           return false;
         }
       }
-      // Also guard against any vehicle whose trailing rear overhang is still on this spawn lane
       for (let ti = 0; ti < v.trail.length; ti++) {
         const seg = v.trail[ti];
         if (seg && seg.kind === "edge" && seg.edgeIdx === edgeIdx && seg.lane === lane) {
@@ -723,7 +1872,34 @@ export class TrafficSimulation {
         }
       }
     }
+    // Also don't spawn a vehicle right on top of a curbside obstacle on lane 0
+    if (lane === 0) {
+      for (let i = 0; i < this.curbObstacles.length; i++) {
+        const obs = this.curbObstacles[i];
+        if (!obs || obs.edgeIdx !== edgeIdx) continue;
+        const obsBack = obs.s - obs.lengthM;
+        if (obs.s >= minBack && obsBack <= maxFront) {
+          return false;
+        }
+      }
+    }
     return true;
+  }
+
+  private pickVehicleType(): VehicleTypeCode {
+    if (!this.enableLocalBehaviors) return VehicleTypeCode.Car;
+    const r = this.rng.nextFloat();
+    let acc = this.fleetMix.car;
+    if (r < acc) return VehicleTypeCode.Car;
+    acc += this.fleetMix.motorcycle;
+    if (r < acc) return VehicleTypeCode.Motorcycle;
+    acc += this.fleetMix.jeepney;
+    if (r < acc) return VehicleTypeCode.Jeepney;
+    acc += this.fleetMix.tricycle;
+    if (r < acc) return VehicleTypeCode.Tricycle;
+    acc += this.fleetMix.etrike;
+    if (r < acc) return VehicleTypeCode.ETrike;
+    return VehicleTypeCode.Bus;
   }
 
   private spawnVehicles(): void {
@@ -739,14 +1915,13 @@ export class TrafficSimulation {
         this.queuedDemand += 1;
         continue;
       }
-      this.trySpawnOnePoiTrip();
+      this.trySpawnOneLocalTrip();
     }
 
-    // Drain previously queued demand gradually when capacity opens up
     let drainAttempts = 0;
     while (this.queuedDemand > 0 && this.vehicles.length < this.maxVehicles && drainAttempts < 3) {
       drainAttempts += 1;
-      if (this.trySpawnOnePoiTrip()) {
+      if (this.trySpawnOneLocalTrip()) {
         this.queuedDemand -= 1;
       } else {
         break;
@@ -754,15 +1929,76 @@ export class TrafficSimulation {
     }
   }
 
-  private trySpawnOnePoiTrip(): boolean {
+  private countActiveByType(type: VehicleTypeCode): number {
+    let n = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      if (this.vehicles[i]?.type === type) n += 1;
+    }
+    return n;
+  }
+
+  private trySpawnOneLocalTrip(): boolean {
+    let vType = this.pickVehicleType();
+
+    // Keep simultaneous CBD buses and jeepneys at realistic Naga counts (matching spawnTrip limits)
+    if (vType === VehicleTypeCode.Bus) {
+      if (this.countActiveByType(VehicleTypeCode.Bus) >= this.getMaxActiveBuses()) {
+        vType = VehicleTypeCode.Car;
+      }
+    } else if (vType === VehicleTypeCode.Jeepney) {
+      if (this.countActiveByType(VehicleTypeCode.Jeepney) >= this.getMaxActiveJeepneys()) {
+        vType = VehicleTypeCode.Motorcycle;
+      }
+    }
+
+    // CBD Buses strictly run on the designated arterial bus corridor (never spill into narrow residential streets)
+    if (vType === VehicleTypeCode.Bus) {
+      if (this.busTerminalNodeIdx >= 0 && this.busCorridorNodeIndices.length > 0) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const corridorNode =
+            this.busCorridorNodeIndices[this.rng.nextInt(this.busCorridorNodeIndices.length)];
+          if (corridorNode === undefined) continue;
+          const outbound = this.rng.nextFloat() < 0.52;
+          const o = outbound ? this.busTerminalNodeIdx : corridorNode;
+          const d = outbound ? corridorNode : this.busTerminalNodeIdx;
+          if (this.spawnTrip(o, d, VehicleTypeCode.Bus) !== null) return true;
+        }
+      }
+      // If terminal or corridor entry is momentarily busy, never fall back to spawning a bus on residential alleys
+      return false;
+    }
+
+    // Tricycles & E-Trikes heavily originate from or serve the 18 user-marked standby stations
+    if (
+      (vType === VehicleTypeCode.Tricycle || vType === VehicleTypeCode.ETrike) &&
+      this.trikeStationNodeIndices.length > 0 &&
+      this.rng.nextFloat() < 0.72
+    ) {
+      const stNode =
+        this.trikeStationNodeIndices[this.rng.nextInt(this.trikeStationNodeIndices.length)];
+      if (stNode !== undefined) {
+        const fromStation = this.rng.nextFloat() < 0.55;
+        const otherIdx = this.rng.pickWeightedIndex(
+          fromStation ? this.destWeights : this.originWeights,
+          fromStation ? this.destTotalWeight : this.originTotalWeight,
+        );
+        const otherNode = otherIdx >= 0 ? this.odNodeIndices[otherIdx] : undefined;
+        if (otherNode !== undefined && otherNode !== stNode) {
+          const o = fromStation ? stNode : otherNode;
+          const d = fromStation ? otherNode : stNode;
+          if (this.spawnTrip(o, d, vType) !== null) return true;
+        }
+      }
+    }
+
     for (let attempt = 0; attempt < 4; attempt++) {
-      const oi = this.rng.pickWeightedIndex(this.odWeights, this.odTotalWeight);
-      const di = this.rng.pickWeightedIndex(this.odWeights, this.odTotalWeight);
+      const oi = this.rng.pickWeightedIndex(this.originWeights, this.originTotalWeight);
+      const di = this.rng.pickWeightedIndex(this.destWeights, this.destTotalWeight);
       if (oi < 0 || di < 0 || oi === di) continue;
       const originNode = this.odNodeIndices[oi];
       const destNode = this.odNodeIndices[di];
       if (originNode === undefined || destNode === undefined) continue;
-      const spawned = this.spawnTrip(originNode, destNode, VehicleTypeCode.Car);
+      const spawned = this.spawnTrip(originNode, destNode, vType);
       if (spawned !== null) return true;
     }
     return false;
@@ -790,17 +2026,38 @@ export class TrafficSimulation {
     const candidates = this.movementsByEdgePair.get(`${edge.index}:${nextEdgeIdx}`);
     if (!candidates || candidates.length === 0) return null;
 
-    // 2-edge lookahead: if the next edge is short (< 55 m), prefer a movement whose toLane
-    // already aligns with the turn needed at route[routePos + 2]
-    const nextNextEdgeIdx = v.routeEdgeIndices[v.routePos + 2];
-    const nextEdge = this.edges[nextEdgeIdx];
-    if (nextEdge && nextNextEdgeIdx !== undefined && nextEdge.data.lengthM < 55) {
+    // Multi-edge lookahead: walk forward across consecutive short edges (< 65 m, up to 4 hops / 150 m)
+    // so buses & cars enter the required turn lane well before tiny 15 m approach stubs like Elias Angeles -> Panganiban.
+    let lookDepth = 1;
+    let lookDist = 0;
+    while (lookDepth < 5) {
+      const futureEdgeIdx = v.routeEdgeIndices[v.routePos + lookDepth];
+      const afterEdgeIdx = v.routeEdgeIndices[v.routePos + lookDepth + 1];
+      if (futureEdgeIdx === undefined || afterEdgeIdx === undefined) break;
+      const fe = this.edges[futureEdgeIdx];
+      if (!fe) break;
+      lookDist += fe.data.lengthM;
+      if (fe.data.lengthM >= 65 || lookDist > 160) break;
+      lookDepth += 1;
+    }
+
+    if (lookDepth > 1) {
       let bestLookaheadLane: number | null = null;
       let bestLookaheadDiff = 999;
+
+      const laneChainReachesDepth = (edgeI: number, lane: number, stepOffset: number): boolean => {
+        if (stepOffset >= lookDepth) return true;
+        const nEdge = v.routeEdgeIndices[v.routePos + stepOffset + 1];
+        if (nEdge === undefined) return true;
+        const m = this.movementByExactLane.get(`${edgeI}:${lane}:${nEdge}`);
+        if (!m) return false;
+        return laneChainReachesDepth(nEdge, m.data.toLane, stepOffset + 1);
+      };
+
       for (let i = 0; i < candidates.length; i++) {
         const c = candidates[i];
         if (!c) continue;
-        if (this.movementByExactLane.has(`${nextEdgeIdx}:${c.data.toLane}:${nextNextEdgeIdx}`)) {
+        if (laneChainReachesDepth(nextEdgeIdx, c.data.toLane, 1)) {
           const diff = Math.abs(c.data.fromLane - v.lane);
           if (diff < bestLookaheadDiff) {
             bestLookaheadDiff = diff;
@@ -814,10 +2071,9 @@ export class TrafficSimulation {
     }
 
     if (this.movementByExactLane.has(`${edge.index}:${v.lane}:${nextEdgeIdx}`)) {
-      return v.lane; // Current lane already allows the required turn
+      return v.lane;
     }
 
-    // Pick nearest legal lane to current lane
     let bestLane = candidates[0]?.data.fromLane ?? 0;
     let bestDiff = Math.abs(bestLane - v.lane);
     for (let i = 1; i < candidates.length; i++) {
@@ -840,8 +2096,11 @@ export class TrafficSimulation {
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v || v.location !== "edge") continue;
-      // Never change lanes while the vehicle's rear body is still spanning a previous movement
       if (v.trail.length > 0) continue;
+      // Don't lane-change while stopped loading passengers or actively offset side-filtering
+      if (v.stopDwellTicks > 0 && v.plannedStopS > 0 && Math.abs(v.s - v.plannedStopS) < 3)
+        continue;
+      if (Math.abs(v.lateralOffsetM) > 0.25) continue;
 
       if (v.laneChangeCooldown > 0) {
         v.laneChangeCooldown -= 1;
@@ -858,9 +2117,9 @@ export class TrafficSimulation {
           : null;
       const isMandatory = requiredLane !== null && requiredLane !== v.lane;
 
-      // Allow low-speed mandatory merge close to stop line, block discretionary changes near stop line
       if (!isMandatory && distToStop < 6.0) continue;
-      if (isMandatory && distToStop < 0.4) continue;
+      // Allow a stopped/slow vehicle trapped in the wrong turn lane to shift into an empty adjacent lane even at stopLineS
+      if (isMandatory && distToStop < 0.4 && v.speed >= 1.2) continue;
 
       const candidateLanes: number[] = [];
       if (isMandatory) {
@@ -879,8 +2138,22 @@ export class TrafficSimulation {
       if (myIdxInOld < 0) continue;
 
       const oldSpans = edgeLaneSpans.get(oldKey) ?? [];
-      const mySpanIdx = oldSpans.findIndex((sp) => !sp.isTrailing && sp.vehicle === v);
-      const oldLeaderSpan = mySpanIdx > 0 ? (oldSpans[mySpanIdx - 1] ?? null) : null;
+      const myHalfW = v.profile.widthM * 0.5;
+      const myLatMin = v.lateralOffsetM - myHalfW;
+      const myLatMax = v.lateralOffsetM + myHalfW;
+
+      // Find nearest overlapping leader ahead on old lane (including parked cars & stopped jeepneys!)
+      let oldLeaderSpan: SegmentSpan | null = null;
+      for (let si = 0; si < oldSpans.length; si++) {
+        const sp = oldSpans[si];
+        if (!sp || sp.vehicle === v) continue;
+        if (sp.backS > v.s && lateralBandsOverlap(myLatMin, myLatMax, sp.latMin, sp.latMax)) {
+          if (!oldLeaderSpan || sp.backS < oldLeaderSpan.backS) {
+            oldLeaderSpan = sp;
+          }
+        }
+      }
+
       const oldFollower =
         myIdxInOld + 1 < oldHeadList.length ? (oldHeadList[myIdxInOld + 1] ?? null) : null;
 
@@ -890,7 +2163,7 @@ export class TrafficSimulation {
         v.speed,
         meParams,
         oldGapAhead,
-        oldLeaderSpan ? oldLeaderSpan.vehicle.speed : 0,
+        oldLeaderSpan ? oldLeaderSpan.speed : 0,
       );
 
       let aOldFollowerBefore = 0;
@@ -909,12 +2182,21 @@ export class TrafficSimulation {
           oldFollower.speed,
           fParams,
           fGapAfter,
-          oldLeaderSpan ? oldLeaderSpan.vehicle.speed : 0,
+          oldLeaderSpan ? oldLeaderSpan.speed : 0,
         );
       }
 
-      const mandatoryBonus = isMandatory ? 6.0 : 0;
-      const minSafeGap = isMandatory ? HARD_MIN_GAP_M + 0.55 : v.profile.s0 * 0.75 + 0.6;
+      // Extra urgency to pull left around a stationary curbside parked car or stopped jeepney
+      const blockedByCurbObstacle =
+        oldLeaderSpan !== null &&
+        (oldLeaderSpan.isObstacle || oldLeaderSpan.speed < 0.3) &&
+        (oldGapAhead ?? 999) < 28;
+      const mandatoryBonus = isMandatory ? 6.0 : blockedByCurbObstacle ? 1.8 : 0;
+      const minSafeGap = isMandatory
+        ? v.wrongLaneWaitTicks >= 40
+          ? HARD_MIN_GAP_M + 0.15
+          : HARD_MIN_GAP_M + 0.55
+        : v.profile.s0 * 0.75 + 0.6;
       const myBack = v.s - v.profile.lengthM;
 
       for (let ci = 0; ci < candidateLanes.length; ci++) {
@@ -928,7 +2210,6 @@ export class TrafficSimulation {
           edgeLaneSpans.set(newKey, newSpans);
         }
 
-        // Check against EVERY span (both heads AND trailing overhangs) on targetLane
         let newLeaderSpan: SegmentSpan | null = null;
         let newFollowerSpan: SegmentSpan | null = null;
         let overlapsTarget = false;
@@ -936,6 +2217,7 @@ export class TrafficSimulation {
         for (let si = 0; si < newSpans.length; si++) {
           const sp = newSpans[si];
           if (!sp) continue;
+          if (!lateralBandsOverlap(-myHalfW, myHalfW, sp.latMin, sp.latMax)) continue;
           if (sp.backS <= v.s + HARD_MIN_GAP_M && sp.frontS >= myBack - HARD_MIN_GAP_M) {
             overlapsTarget = true;
             break;
@@ -959,12 +2241,12 @@ export class TrafficSimulation {
           v.speed,
           meParams,
           newLeaderSpan ? newGapAhead : null,
-          newLeaderSpan ? newLeaderSpan.vehicle.speed : 0,
+          newLeaderSpan ? newLeaderSpan.speed : 0,
         );
 
         let aNewFollowerBefore = 0;
         let aNewFollowerAfter = 0;
-        if (newFollowerSpan && !newFollowerSpan.isTrailing) {
+        if (newFollowerSpan && newFollowerSpan.vehicle && !newFollowerSpan.isTrailing) {
           const nf = newFollowerSpan.vehicle;
           const nfParams = this.idmParamsFor(nf, edge);
           const nfGapBefore = newLeaderSpan ? newLeaderSpan.backS - nf.s : null;
@@ -972,7 +2254,7 @@ export class TrafficSimulation {
             nf.speed,
             nfParams,
             nfGapBefore,
-            newLeaderSpan ? newLeaderSpan.vehicle.speed : 0,
+            newLeaderSpan ? newLeaderSpan.speed : 0,
           );
           aNewFollowerAfter = computeIdmAcceleration(nf.speed, nfParams, newGapBehind, v.speed);
         }
@@ -994,10 +2276,42 @@ export class TrafficSimulation {
         });
 
         if (accept) {
-          // Update spans immediately so subsequent lane changes this tick see `v` in its new lane
+          // Verify true 2D physical OBB clearance on targetLane before committing lane change
+          const prevLane = v.lane;
+          const prevLat = v.lateralOffsetM;
+          v.lane = targetLane;
+          v.lateralOffsetM = 0;
+          this.sampleVehiclePose(v, this.checkPose);
+          const poseClear = this.isPhysicalPoseClear(
+            v.id,
+            this.checkPose.x,
+            this.checkPose.y,
+            this.checkPose.ux,
+            this.checkPose.uy,
+            v.profile.lengthM * 0.5,
+            myHalfW,
+            0.02,
+          );
+          if (!poseClear) {
+            v.lane = prevLane;
+            v.lateralOffsetM = prevLat;
+            continue;
+          }
+
+          const mySpanIdx = oldSpans.findIndex((sp) => !sp.isTrailing && sp.vehicle === v);
           if (mySpanIdx >= 0) oldSpans.splice(mySpanIdx, 1);
           oldHeadList.splice(myIdxInOld, 1);
-          newSpans.push({ vehicle: v, backS: myBack, frontS: v.s, isTrailing: false });
+          newSpans.push({
+            vehicle: v,
+            obstacleId: 0,
+            speed: v.speed,
+            backS: myBack,
+            frontS: v.s,
+            latMin: -myHalfW,
+            latMax: myHalfW,
+            isTrailing: false,
+            isObstacle: false,
+          });
           newSpans.sort((a, b) => b.frontS - a.frontS);
           let newHeads = edgeHeadOccupants.get(newKey);
           if (!newHeads) {
@@ -1007,9 +2321,17 @@ export class TrafficSimulation {
           newHeads.push(v);
           newHeads.sort((a, b) => b.s - a.s);
 
-          v.lane = targetLane;
+          v.targetLateralOffsetM = 0;
+          // Cancel any pending lane-0 curbside stop whenever the vehicle leaves its lane
+          v.plannedStopS = -1;
+          v.stopDwellTicks = 0;
           v.laneChangeCooldown = LANE_CHANGE_COOLDOWN_TICKS;
           v.wrongLaneWaitTicks = 0;
+          v.x = this.checkPose.x;
+          v.y = this.checkPose.y;
+          v.ux = this.checkPose.ux;
+          v.uy = this.checkPose.uy;
+          this.upsertVehicleInGrid(v);
           changedCount += 1;
           break;
         }
@@ -1043,20 +2365,18 @@ export class TrafficSimulation {
         edgeLaneSpans.set(exitKey, exitSpans);
       }
 
-      // Track the rear bumper of the last span ahead in this movement (includes trailing bodies!)
       let aheadBackS: number | null = null;
       let aheadSpeed = 0;
-
       let stillOccupied = false;
+
       for (let i = 0; i < spans.length; i++) {
         const sp = spans[i];
         if (!sp) continue;
 
-        if (sp.isTrailing) {
-          // A vehicle that already exited this movement still has its rear body occupying [backS, frontS]
+        if (sp.isTrailing || !sp.vehicle) {
           stillOccupied = true;
           aheadBackS = sp.backS;
-          aheadSpeed = sp.vehicle.speed;
+          aheadSpeed = sp.speed;
           continue;
         }
 
@@ -1064,7 +2384,7 @@ export class TrafficSimulation {
         const turnCap =
           cm.data.turnType === "straight"
             ? toEdge.data.maxSpeedMps
-            : Math.min(toEdge.data.maxSpeedMps, 6.5);
+            : Math.min(toEdge.data.maxSpeedMps, v.type === VehicleTypeCode.Bus ? 5.2 : 6.5);
         const params: IdmParams = {
           v0: Math.min(turnCap * v.profile.desiredSpeedFactor, v.profile.maxSpeedMps),
           aMax: v.profile.aMax,
@@ -1074,6 +2394,8 @@ export class TrafficSimulation {
           bEmergency: v.profile.bEmergency,
         };
 
+        const myHalfL = v.profile.lengthM * 0.5;
+        const myHalfW = v.profile.widthM * 0.5;
         let gap: number | null = null;
         let leaderSpeed = 0;
         let maxS = Infinity;
@@ -1083,13 +2405,12 @@ export class TrafficSimulation {
           leaderSpeed = aheadSpeed;
           maxS = Math.max(v.s, aheadBackS - HARD_MIN_GAP_M);
         } else if (exitSpans.length > 0) {
-          // Find lowest-backS span on the destination lane (closest to entryOffsetS)
-          const tail = this.findLowestBackSpan(exitSpans);
+          const tail = this.findLowestBackSpanOverlappingLat(exitSpans, -myHalfW, myHalfW);
           if (tail) {
             const distRemaining = cm.data.lengthM - v.s;
             const exitGap = distRemaining + (tail.backS - toEdge.entryOffsetS);
             gap = exitGap;
-            leaderSpeed = tail.vehicle.speed;
+            leaderSpeed = tail.speed;
             const maxAhead = cm.data.lengthM + (tail.backS - toEdge.entryOffsetS) - HARD_MIN_GAP_M;
             maxS = Math.max(v.s, maxAhead);
           }
@@ -1105,68 +2426,185 @@ export class TrafficSimulation {
           vNext = Math.max(0, (sNext - v.s) / this.dtSec);
         }
 
+        const prevS = v.s;
         v.accel = acc;
-        v.speed = vNext;
-        v.s = sNext;
+        v.lateralOffsetM = 0;
+        v.targetLateralOffsetM = 0;
         v.stateFlags =
           VehicleStateFlags.InIntersection | (acc < -0.8 ? VehicleStateFlags.Braking : 0);
 
-        if (v.s >= cm.data.lengthM) {
-          // Continuous physical exit onto destination lane (NO +lengthM jump!)
-          const excess = v.s - cm.data.lengthM;
+        if (sNext >= cm.data.lengthM) {
+          const excess = sNext - cm.data.lengthM;
           let exitS = toEdge.entryOffsetS + excess;
           if (exitS > toEdge.stopLineS) {
             exitS = toEdge.stopLineS;
           }
 
-          const tail = this.findLowestBackSpan(exitSpans);
+          const tail = this.findLowestBackSpanOverlappingLat(exitSpans, -myHalfW, myHalfW);
           const maxSafeExitS = tail !== null ? Math.min(exitS, tail.backS - HARD_MIN_GAP_M) : exitS;
 
+          let exitedCleanly = false;
           if (maxSafeExitS >= toEdge.entryOffsetS) {
-            // Push this movement onto v.trail so its rear overhang keeps reserving the movement & node box!
-            v.trail.unshift({
+            // Test candidate post-exit 2D OBB clearance before committing exit onto toEdge
+            const trailSeg: TrailSegment = {
               kind: "movement",
               movementIdx: cm.index,
               nodeIdx: cm.nodeIdx,
               lengthM: cm.data.lengthM,
-            });
+            };
+            const prevEdgeIdx = v.edgeIdx;
+            const prevLane = v.lane;
+            const prevMovIdx = v.movementIdx;
+            v.trail.unshift(trailSeg);
             v.location = "edge";
             v.edgeIdx = cm.toEdgeIdx;
             v.lane = toLane;
             v.movementIdx = -1;
-            v.routePos += 1;
             v.s = maxSafeExitS;
-            v.edgeWaitTicks = 0;
-            v.wrongLaneWaitTicks = 0;
-            v.stateFlags &= ~VehicleStateFlags.InIntersection;
-            this.pruneVehicleTrail(v);
+            this.sampleVehiclePose(v, this.checkPose);
+            if (
+              this.isPhysicalPoseClear(
+                v.id,
+                this.checkPose.x,
+                this.checkPose.y,
+                this.checkPose.ux,
+                this.checkPose.uy,
+                myHalfL,
+                myHalfW,
+                0.005,
+              )
+            ) {
+              exitedCleanly = true;
+              v.speed = vNext;
+              v.routePos += 1;
+              v.edgeWaitTicks = 0;
+              v.stuckTicks = 0;
+              v.boxStuckTicks = 0;
+              v.wrongLaneWaitTicks = 0;
+              v.stateFlags &= ~VehicleStateFlags.InIntersection;
+              this.assignEdgeStopPlan(v, toEdge);
+              this.pruneVehicleTrail(v);
+              v.x = this.checkPose.x;
+              v.y = this.checkPose.y;
+              v.ux = this.checkPose.ux;
+              v.uy = this.checkPose.uy;
+              this.upsertVehicleInGrid(v);
 
-            // Register newly entered head span on exitSpans so trailing vehicles see it immediately
-            const backOnExit = Math.max(toEdge.entryOffsetS, v.s - v.profile.lengthM);
-            exitSpans.push({
-              vehicle: v,
-              backS: backOnExit,
-              frontS: v.s,
-              isTrailing: false,
-            });
-            justExitedMovementIds.add(v.id);
+              const backOnExit = Math.max(toEdge.entryOffsetS, v.s - v.profile.lengthM);
+              exitSpans.push({
+                vehicle: v,
+                obstacleId: 0,
+                speed: v.speed,
+                backS: backOnExit,
+                frontS: v.s,
+                latMin: -myHalfW,
+                latMax: myHalfW,
+                isTrailing: false,
+                isObstacle: false,
+              });
+              justExitedMovementIds.add(v.id);
 
-            // Keep this vehicle's rear overhang as leader for any trailing car inside the SAME movement
-            const headInsideExit = v.s - toEdge.entryOffsetS;
-            if (headInsideExit < v.profile.lengthM) {
-              stillOccupied = true;
-              aheadBackS = Math.max(0, cm.data.lengthM - (v.profile.lengthM - headInsideExit));
-              aheadSpeed = v.speed;
+              const headInsideExit = v.s - toEdge.entryOffsetS;
+              if (headInsideExit < v.profile.lengthM) {
+                stillOccupied = true;
+                aheadBackS = Math.max(0, cm.data.lengthM - (v.profile.lengthM - headInsideExit));
+                aheadSpeed = v.speed;
+              }
+            } else {
+              // Revert exit attempt cleanly and yield inside movement
+              v.trail.shift();
+              v.location = "movement";
+              v.edgeIdx = prevEdgeIdx;
+              v.lane = prevLane;
+              v.movementIdx = prevMovIdx;
+              v.s = prevS;
             }
-          } else {
-            // Destination lane jammed right up to entryOffsetS; hold cleanly at end of movement
-            stillOccupied = true;
-            v.s = cm.data.lengthM - 0.01;
+          }
+
+          if (!exitedCleanly) {
+            v.boxStuckTicks += 1;
+            // Hold safely inside movement at prevS (or edge of movement if physically clear)
+            const holdS = Math.max(prevS, Math.min(cm.data.lengthM - 0.01, sNext));
+            v.s = holdS;
+            this.sampleVehiclePose(v, this.checkPose);
+            if (
+              !this.isPhysicalPoseClear(
+                v.id,
+                this.checkPose.x,
+                this.checkPose.y,
+                this.checkPose.ux,
+                this.checkPose.uy,
+                myHalfL,
+                myHalfW,
+                0.005,
+              )
+            ) {
+              v.s = prevS;
+              this.sampleVehiclePose(v, this.checkPose);
+            }
             v.speed = 0;
+            v.x = this.checkPose.x;
+            v.y = this.checkPose.y;
+            v.ux = this.checkPose.ux;
+            v.uy = this.checkPose.uy;
+            this.upsertVehicleInGrid(v);
+            stillOccupied = true;
             aheadBackS = Math.max(0, v.s - v.profile.lengthM);
             aheadSpeed = 0;
           }
         } else {
+          // Advancing inside the movement: verify 2D physical OBB clearance before committing sNext
+          v.s = sNext;
+          this.sampleVehiclePose(v, this.checkPose);
+          if (
+            this.isPhysicalPoseClear(
+              v.id,
+              this.checkPose.x,
+              this.checkPose.y,
+              this.checkPose.ux,
+              this.checkPose.uy,
+              myHalfL,
+              myHalfW,
+              0.005,
+            )
+          ) {
+            v.speed = vNext;
+          } else {
+            const midS = prevS + (sNext - prevS) * 0.5;
+            v.s = midS;
+            this.sampleVehiclePose(v, this.checkPose);
+            if (
+              midS > prevS + 0.01 &&
+              this.isPhysicalPoseClear(
+                v.id,
+                this.checkPose.x,
+                this.checkPose.y,
+                this.checkPose.ux,
+                this.checkPose.uy,
+                myHalfL,
+                myHalfW,
+                0.005,
+              )
+            ) {
+              v.speed = (midS - prevS) / this.dtSec;
+            } else {
+              v.s = prevS;
+              v.speed = 0;
+              this.sampleVehiclePose(v, this.checkPose);
+            }
+          }
+          this.pruneVehicleTrail(v);
+          v.x = this.checkPose.x;
+          v.y = this.checkPose.y;
+          v.ux = this.checkPose.ux;
+          v.uy = this.checkPose.uy;
+          this.upsertVehicleInGrid(v);
+
+          if (v.speed < 0.2) {
+            v.boxStuckTicks += 1;
+          } else {
+            v.boxStuckTicks = 0;
+          }
           stillOccupied = true;
           aheadBackS = Math.max(0, v.s - v.profile.lengthM);
           aheadSpeed = v.speed;
@@ -1179,16 +2617,64 @@ export class TrafficSimulation {
     }
   }
 
-  private findLowestBackSpan(spans: readonly SegmentSpan[]): SegmentSpan | null {
+  private findLowestBackSpanOverlappingLat(
+    spans: readonly SegmentSpan[],
+    latMin: number,
+    latMax: number,
+  ): SegmentSpan | null {
     let lowest: SegmentSpan | null = null;
     for (let i = 0; i < spans.length; i++) {
       const sp = spans[i];
       if (!sp) continue;
+      if (!lateralBandsOverlap(latMin, latMax, sp.latMin, sp.latMax)) continue;
       if (!lowest || sp.backS < lowest.backS) {
         lowest = sp;
       }
     }
     return lowest;
+  }
+
+  /**
+   * Checks whether shifting `v` to `candidateLat` is strictly clear of every overlapping span
+   * on the current lane (used for motorcycle side-filtering and squeezing past curb-parked cars).
+   */
+  private isLateralOffsetClear(
+    v: VehicleInternal,
+    candidateLat: number,
+    settledSpans: readonly SegmentSpan[],
+    remainingSpans: readonly SegmentSpan[],
+    startIdx: number,
+  ): boolean {
+    const halfW = v.profile.widthM * 0.5;
+    const cMin = candidateLat - halfW;
+    const cMax = candidateLat + halfW;
+    const myBackExact = v.s - v.profile.lengthM;
+    const myBackPadded = myBackExact - HARD_MIN_GAP_M * 0.5;
+    const myFrontPadded = v.s + HARD_MIN_GAP_M * 0.5;
+
+    for (let i = 0; i < settledSpans.length; i++) {
+      const sp = settledSpans[i];
+      if (!sp || sp.vehicle === v) continue;
+      // Stationary curb obstacles strictly ahead of `v.s` must NOT block `v` from starting its leftward pass slew;
+      // longitudinal clamping already stops `v` before `sp.backS` until `v`'s lateral band clears `sp.latMin`.
+      const overlapLong = sp.isObstacle
+        ? sp.backS < v.s - 0.02 && sp.frontS > myBackExact + 0.02
+        : sp.backS <= myFrontPadded && sp.frontS >= myBackPadded;
+      if (overlapLong && lateralBandsOverlap(cMin, cMax, sp.latMin, sp.latMax)) {
+        return false;
+      }
+    }
+    for (let i = startIdx; i < remainingSpans.length; i++) {
+      const sp = remainingSpans[i];
+      if (!sp || sp.vehicle === v) continue;
+      const overlapLong = sp.isObstacle
+        ? sp.backS < v.s - 0.02 && sp.frontS > myBackExact + 0.02
+        : sp.backS <= myFrontPadded && sp.frontS >= myBackPadded;
+      if (overlapLong && lateralBandsOverlap(cMin, cMax, sp.latMin, sp.latMax)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private stepEdgeVehicles(
@@ -1210,54 +2696,283 @@ export class TrafficSimulation {
       const edge = this.edges[edgeIdx];
       if (!edge) continue;
 
-      // Track physical rear bumper of the vehicle immediately ahead on this lane
-      // (includes BOTH cars still on the edge AND cars whose rear overhang still spans stopLineS
-      // after turning onto ANY movement from this lane!).
-      let leaderBackS: number | null = null;
-      let leaderSpeed = 0;
+      // Exact post-update spans already settled ahead on this lane (handles multi-sublane passing cleanly!)
+      const settledAhead: SegmentSpan[] = [];
 
       for (let i = 0; i < spans.length; i++) {
         const sp = spans[i];
         if (!sp) continue;
 
-        if (sp.isTrailing) {
-          // Trailing rear overhang of a vehicle that entered ANY turn movement from this lane
-          leaderBackS = sp.backS;
-          leaderSpeed = sp.vehicle.speed;
+        if (sp.isTrailing || sp.isObstacle || !sp.vehicle) {
+          settledAhead.push(sp);
           continue;
         }
 
         const v = sp.vehicle;
         const isFinalEdge = v.routePos >= v.routeEdgeIndices.length - 1;
         const finalArrivalS = Math.max(edge.entryOffsetS + 0.25, edge.stopLineS - 0.5);
+        const halfW = v.profile.widthM * 0.5;
 
-        // Already integrated this tick inside stepMovementVehicles; still acts as leader for cars behind
         if (justExitedMovementIds.has(v.id)) {
           if (isFinalEdge && v.s >= finalArrivalS) {
             arrivedIds.add(v.id);
             continue;
           }
-          leaderBackS = v.s - v.profile.lengthM;
-          leaderSpeed = v.speed;
+          settledAhead.push({
+            vehicle: v,
+            obstacleId: 0,
+            speed: v.speed,
+            backS: v.s - v.profile.lengthM,
+            frontS: v.s,
+            latMin: v.lateralOffsetM - halfW,
+            latMax: v.lateralOffsetM + halfW,
+            isTrailing: false,
+            isObstacle: false,
+          });
           continue;
         }
 
-        const params = this.idmParamsFor(v, edge);
+        // 0. Decide deterministic lateral offset target:
+        //    - Motorcycles side-filter along curb/shoulder edge past slow/stopped cars
+        //    - Any vehicle blocked by a curb-parked car shifts smoothly left (capped within own lane on multi-lane roads)
+        //    - Passing an active tricycle standby bay applies realistic curbside speed friction without blocking
+        let filteringActive = false;
+        let squeezingPastCurb = false;
+        let passingStandbyBay = false;
+        const distToStop = edge.stopLineS - v.s;
+        const halfL = v.profile.lengthM * 0.5;
 
-        // 1. Real physical leader in same lane (including rear overhang of cars turning onto ANY movement)
+        if (this.enableLocalBehaviors && v.trail.length === 0) {
+          // Scan settledAhead AND remaining spans behind v.s so rear-overhang clearance is retained past obstacles/cars
+          let centeredAhead: SegmentSpan | null = null;
+          let blockingCurbObstacle: SegmentSpan | null = null;
+          let alreadyFilteringBeside = false;
+          const myBackExact = v.s - v.profile.lengthM;
+
+          for (let pass = 0; pass < 2; pass++) {
+            const list = pass === 0 ? settledAhead : spans;
+            const startK = pass === 0 ? 0 : i + 1;
+            for (let k = startK; k < list.length; k++) {
+              const asp = list[k];
+              if (!asp || asp.vehicle === v) continue;
+              if (asp.backS >= v.s - 0.5 && asp.backS - v.s < 22) {
+                if (!centeredAhead || asp.backS < centeredAhead.backS) {
+                  centeredAhead = asp;
+                }
+              }
+              if (asp.isObstacle && asp.backS <= v.s + 24 && asp.frontS >= myBackExact - 2.2) {
+                if (asp.latMin < halfW + 0.06) {
+                  if (!blockingCurbObstacle || asp.backS < blockingCurbObstacle.backS) {
+                    blockingCurbObstacle = asp;
+                  }
+                } else {
+                  passingStandbyBay = true;
+                }
+              } else if (
+                v.lateralOffsetM > 0.25 &&
+                !asp.isObstacle &&
+                asp.backS <= v.s + 1.2 &&
+                asp.frontS >= myBackExact - 0.6 &&
+                lateralBandsOverlap(-halfW - 0.15, halfW + 0.15, asp.latMin, asp.latMax)
+              ) {
+                alreadyFilteringBeside = true;
+              }
+            }
+          }
+
+          if (blockingCurbObstacle !== null && distToStop > 2.5) {
+            // Compute minimal safe leftward squeeze offset, capped inside own lane on multi-lane roads
+            const neededLat = blockingCurbObstacle.latMin - halfW - 0.14;
+            const laneSafeLeft =
+              edge.data.lanes > 1
+                ? Math.min(0, -(edge.data.laneWidthM * 0.5 - halfW - 0.06))
+                : -0.92;
+            if (neededLat >= laneSafeLeft - 0.02) {
+              v.targetLateralOffsetM = Math.max(laneSafeLeft, Math.min(-0.35, neededLat));
+              squeezingPastCurb = true;
+            } else {
+              // Too wide to squeeze past inside a multi-lane curb lane without encroaching lane 1; let MOBIL change lanes
+              v.targetLateralOffsetM = 0;
+            }
+          } else if (v.profile.canSideFilter && edge.data.laneWidthM >= 2.8) {
+            const leadLeavesFilterRoom =
+              centeredAhead !== null && centeredAhead.latMax < SIDE_FILTER_LAT_M - halfW - 0.1;
+            const slowAhead =
+              distToStop > 11.0 &&
+              centeredAhead !== null &&
+              !centeredAhead.isObstacle &&
+              centeredAhead.speed < 4.0 &&
+              leadLeavesFilterRoom &&
+              lateralBandsOverlap(-halfW, halfW, centeredAhead.latMin, centeredAhead.latMax);
+
+            if (slowAhead || alreadyFilteringBeside) {
+              // Stay completely outside the centered car's lateral band while beside it (never slew halfway in front of it!)
+              v.targetLateralOffsetM = SIDE_FILTER_LAT_M;
+              filteringActive = true;
+            } else {
+              v.targetLateralOffsetM = 0;
+            }
+          } else {
+            v.targetLateralOffsetM = 0;
+          }
+
+          // Slew lateral offset smoothly ONLY when BOTH lane spans AND true 2D physical OBB are strictly clear.
+          // If a filtering motorcycle started merging toward 0 and a centered vehicle crept beside it,
+          // step back out to SIDE_FILTER_LAT_M instead of freezing halfway (lat ~0.96 m) in the car's lane!
+          const returningFromFilter =
+            v.profile.canSideFilter && v.lateralOffsetM > 0.12 && v.targetLateralOffsetM === 0;
+          if (returningFromFilter && !this.isLateralOffsetClear(v, 0, settledAhead, spans, i + 1)) {
+            v.targetLateralOffsetM = SIDE_FILTER_LAT_M;
+          }
+          const latDelta = v.targetLateralOffsetM - v.lateralOffsetM;
+          if (Math.abs(latDelta) > 0.01) {
+            const stepLat =
+              Math.sign(latDelta) * Math.min(Math.abs(latDelta), LATERAL_SLEW_MPS * this.dtSec);
+            const nextLat = v.lateralOffsetM + stepLat;
+            if (this.isLateralOffsetClear(v, nextLat, settledAhead, spans, i + 1)) {
+              const prevLat = v.lateralOffsetM;
+              v.lateralOffsetM = nextLat;
+              this.sampleVehiclePose(v, this.checkPose);
+              if (
+                this.isPhysicalPoseClear(
+                  v.id,
+                  this.checkPose.x,
+                  this.checkPose.y,
+                  this.checkPose.ux,
+                  this.checkPose.uy,
+                  halfL,
+                  halfW,
+                  0.005,
+                )
+              ) {
+                v.x = this.checkPose.x;
+                v.y = this.checkPose.y;
+                v.ux = this.checkPose.ux;
+                v.uy = this.checkPose.uy;
+                this.upsertVehicleInGrid(v);
+              } else {
+                v.lateralOffsetM = prevLat;
+              }
+            }
+          }
+        } else {
+          v.targetLateralOffsetM = 0;
+          if (Math.abs(v.lateralOffsetM) > 0.01) {
+            const stepLat =
+              -Math.sign(v.lateralOffsetM) *
+              Math.min(Math.abs(v.lateralOffsetM), LATERAL_SLEW_MPS * this.dtSec);
+            const prevLat = v.lateralOffsetM;
+            const nextLat = Math.abs(prevLat + stepLat) < 0.01 ? 0 : prevLat + stepLat;
+            if (this.isLateralOffsetClear(v, nextLat, settledAhead, spans, i + 1)) {
+              v.lateralOffsetM = nextLat;
+              this.sampleVehiclePose(v, this.checkPose);
+              if (
+                this.isPhysicalPoseClear(
+                  v.id,
+                  this.checkPose.x,
+                  this.checkPose.y,
+                  this.checkPose.ux,
+                  this.checkPose.uy,
+                  halfL,
+                  halfW,
+                  0.005,
+                )
+              ) {
+                v.x = this.checkPose.x;
+                v.y = this.checkPose.y;
+                v.ux = this.checkPose.ux;
+                v.uy = this.checkPose.uy;
+                this.upsertVehicleInGrid(v);
+              } else {
+                v.lateralOffsetM = prevLat;
+              }
+            }
+          }
+        }
+
+        const curLatMin = v.lateralOffsetM - halfW;
+        const curLatMax = v.lateralOffsetM + halfW;
+
+        const baseParams = this.idmParamsFor(v, edge);
+        // Cap speed cautiously while side-filtering, squeezing past a parked vehicle, or passing a standby bay
+        const params: IdmParams =
+          filteringActive || squeezingPastCurb || passingStandbyBay
+            ? {
+                ...baseParams,
+                v0: Math.min(baseParams.v0, squeezingPastCurb ? 5.2 : filteringActive ? 6.2 : 6.8),
+              }
+            : baseParams;
+
+        // 1. Find nearest physical leader ahead in overlapping 2D lateral band!
         let bestAcc = computeIdmAcceleration(v.speed, params, null, 0);
-        // Final edges NEVER cross past stopLineS (prevents red-light crossings at signalized destinations)
         let hardMaxS = edge.stopLineS;
+        // Keep side-filtering motorcycles behind the stop-line merge pocket so centered vehicles
+        // at the stop line always discharge cleanly and open the merge lane back to center.
+        if (v.lateralOffsetM > 0.12 && !isFinalEdge) {
+          const filterStopS = Math.max(v.s, edge.stopLineS - 3.5);
+          if (filterStopS < hardMaxS) {
+            hardMaxS = filterStopS;
+            const gapToMerge = filterStopS - v.s;
+            const accMerge = computeIdmAcceleration(v.speed, params, gapToMerge, 0);
+            if (accMerge < bestAcc) bestAcc = accMerge;
+          }
+        }
+        let nearestLeader: SegmentSpan | null = null;
+        let hasAnyTrailingOnApproach = false;
 
-        if (leaderBackS !== null) {
-          const gap = leaderBackS - v.s;
-          const accFollow = computeIdmAcceleration(v.speed, params, gap, leaderSpeed);
+        for (let ai = 0; ai < settledAhead.length; ai++) {
+          const asp = settledAhead[ai];
+          if (!asp) continue;
+          if (asp.isTrailing && lateralBandsOverlap(curLatMin, curLatMax, asp.latMin, asp.latMax)) {
+            hasAnyTrailingOnApproach = true;
+          }
+          if (!lateralBandsOverlap(curLatMin, curLatMax, asp.latMin, asp.latMax)) continue;
+          if (asp.frontS >= v.s - 0.05) {
+            if (!nearestLeader || asp.backS < nearestLeader.backS) {
+              nearestLeader = asp;
+            }
+          }
+        }
+
+        if (nearestLeader !== null) {
+          const gap = nearestLeader.backS - v.s;
+          const accFollow = computeIdmAcceleration(v.speed, params, gap, nearestLeader.speed);
           if (accFollow < bestAcc) bestAcc = accFollow;
-          const maxBehindLeader = leaderBackS - HARD_MIN_GAP_M;
+          const maxBehindLeader = nearestLeader.backS - HARD_MIN_GAP_M;
           if (maxBehindLeader < hardMaxS) hardMaxS = maxBehindLeader;
         }
 
-        // 2. Intersection entry check (only on non-final edges, strictly requiring legal entry lane)
+        // 1b. Planned curbside passenger boarding/alighting stop (strictly lane 0 and curb-aligned)
+        let loadingPassengers = false;
+        if (v.plannedStopS > 0 && v.lane !== 0) {
+          v.plannedStopS = -1;
+          v.stopDwellTicks = 0;
+        }
+        if (
+          v.lane === 0 &&
+          v.plannedStopS > 0 &&
+          !v.stopCompletedOnEdge &&
+          Math.abs(v.lateralOffsetM) <= 0.35
+        ) {
+          const distToCurbStop = v.plannedStopS - v.s;
+          if (distToCurbStop <= 2.5 && v.speed < 0.8) {
+            loadingPassengers = true;
+            bestAcc = -v.profile.bComf;
+            hardMaxS = Math.min(hardMaxS, Math.max(v.s, v.plannedStopS));
+            v.stopDwellTicks -= 1;
+            if (v.stopDwellTicks <= 0) {
+              v.stopCompletedOnEdge = true;
+              v.plannedStopS = -1;
+              loadingPassengers = false;
+            }
+          } else if (distToCurbStop > 0 && distToCurbStop < 32) {
+            const accStop = computeIdmAcceleration(v.speed, params, distToCurbStop, 0);
+            if (accStop < bestAcc) bestAcc = accStop;
+            if (v.plannedStopS < hardMaxS) hardMaxS = v.plannedStopS;
+          }
+        }
+
+        // 2. Intersection entry check (only on non-final edges, requiring legal lane & centered alignment)
         let chosenMovement: CompiledMovement | null = null;
         let canEnterJunction = false;
         let waitingAtSignal = false;
@@ -1288,29 +3003,40 @@ export class TrafficSimulation {
             } else {
               boxBlocked = !this.isJunctionBoxClear(
                 chosenMovement,
+                v,
+                halfW,
                 edgeLaneSpans,
                 activeMovementsByNode,
+                0,
               );
               const sameMovSpans = movementSpans.get(chosenMovement.index);
               tailInMov =
                 sameMovSpans && sameMovSpans.length > 0
-                  ? this.findLowestBackSpan(sameMovSpans)
+                  ? this.findLowestBackSpanOverlappingLat(sameMovSpans, -halfW, halfW)
                   : null;
               const movClear = tailInMov === null || tailInMov.backS >= HARD_MIN_GAP_M;
-              // Also never cross stopLineS if another car's rear still overhangs this approach lane
-              const approachClear = leaderBackS === null;
-              canEnterJunction = !boxBlocked && movClear && approachClear;
+              const approachClear = nearestLeader === null && !hasAnyTrailingOnApproach;
+              const centeredForEntry = Math.abs(v.lateralOffsetM) <= 0.12;
+              canEnterJunction =
+                !boxBlocked && movClear && approachClear && centeredForEntry && !loadingPassengers;
             }
           }
 
-          if (!boxBlocked && chosenMovement && leaderBackS === null) {
+          if (
+            !boxBlocked &&
+            chosenMovement &&
+            nearestLeader === null &&
+            !hasAnyTrailingOnApproach &&
+            Math.abs(v.lateralOffsetM) <= 0.12 &&
+            !loadingPassengers
+          ) {
             if (tailInMov !== null) {
               const gapToMovTail = edge.stopLineS - v.s + tailInMov.backS;
               const accMovFollow = computeIdmAcceleration(
                 v.speed,
                 params,
                 gapToMovTail,
-                tailInMov.vehicle.speed,
+                tailInMov.speed,
               );
               if (accMovFollow < bestAcc) bestAcc = accMovFollow;
               const maxBehindMovTail = canEnterJunction
@@ -1327,7 +3053,9 @@ export class TrafficSimulation {
                 const toLane = Math.min(toEdge.data.lanes - 1, chosenMovement.data.toLane);
                 const exitSpans = edgeLaneSpans.get((chosenMovement.toEdgeIdx << 4) | toLane);
                 const tailOnExit =
-                  exitSpans && exitSpans.length > 0 ? this.findLowestBackSpan(exitSpans) : null;
+                  exitSpans && exitSpans.length > 0
+                    ? this.findLowestBackSpanOverlappingLat(exitSpans, -halfW, halfW)
+                    : null;
                 if (tailOnExit) {
                   const gapToExit =
                     edge.stopLineS -
@@ -1338,14 +3066,13 @@ export class TrafficSimulation {
                     v.speed,
                     params,
                     gapToExit,
-                    tailOnExit.vehicle.speed,
+                    tailOnExit.speed,
                   );
                   if (accExitFollow < bestAcc) bestAcc = accExitFollow;
                 }
               }
             }
           } else {
-            // Virtual stationary stop line (red light, wrong lane, cross conflict, or spillback)
             const gapToStop = edge.stopLineS - v.s;
             const accStop = computeIdmAcceleration(v.speed, params, gapToStop, 0);
             if (accStop < bestAcc) bestAcc = accStop;
@@ -1353,42 +3080,57 @@ export class TrafficSimulation {
           }
         }
 
-        // 3. Integrate speed & position (ballistic trapezoid, non-negative velocity)
+        // 3. Integrate speed & position
+        const prevS = v.s;
         let vNext = v.speed + bestAcc * this.dtSec;
         if (vNext < 0) vNext = 0;
         const ds = Math.max(0, 0.5 * (v.speed + vNext) * this.dtSec);
-        let sNext = v.s + ds;
+        let sNext = prevS + ds;
 
         if (sNext > hardMaxS) {
-          sNext = Math.max(v.s, hardMaxS);
-          vNext = Math.max(0, (sNext - v.s) / this.dtSec);
+          sNext = Math.max(prevS, hardMaxS);
+          vNext = Math.max(0, (sNext - prevS) / this.dtSec);
         }
 
         v.accel = bestAcc;
         v.speed = vNext;
         v.s = sNext;
 
-        // Track wait counters & local-knowledge trial-and-error rerouting
-        if (v.speed < 0.6) {
-          v.edgeWaitTicks += 1;
+        if (v.speed < 0.6 && !loadingPassengers) {
           v.totalWaitTicks += 1;
+          if (!waitingAtSignal) {
+            v.edgeWaitTicks += 1;
+            if (v.speed < 0.25) {
+              v.stuckTicks += 1;
+            }
+          } else {
+            v.edgeWaitTicks = 0;
+          }
           if (wrongLaneBlocked && edge.stopLineS - v.s < 14) {
             v.wrongLaneWaitTicks += 1;
           } else {
             v.wrongLaneWaitTicks = 0;
           }
 
-          if (!isFinalEdge && v.rerouteCount < MAX_REROUTES_PER_TRIP) {
+          if (!isFinalEdge) {
+            // Wrong-lane escape reroute is always allowed so trapped vehicles keep flowing without deletion
             if (wrongLaneBlocked && v.wrongLaneWaitTicks >= WRONG_LANE_REROUTE_TICKS) {
               this.tryLocalReroute(v, edge, true);
               v.wrongLaneWaitTicks = 0;
-            } else if (v.edgeWaitTicks >= REROUTE_WAIT_THRESHOLD_TICKS) {
+            } else if (
+              !waitingAtSignal &&
+              v.rerouteCount < MAX_REROUTES_PER_TRIP &&
+              v.edgeWaitTicks >= REROUTE_WAIT_THRESHOLD_TICKS
+            ) {
               this.tryLocalReroute(v, edge, false);
             }
           }
         } else {
           v.edgeWaitTicks = 0;
           v.wrongLaneWaitTicks = 0;
+          if (v.speed >= 0.8) {
+            v.stuckTicks = 0;
+          }
         }
 
         let flags = VehicleStateFlags.None;
@@ -1396,29 +3138,130 @@ export class TrafficSimulation {
         if (waitingAtSignal && edge.stopLineS - v.s < 18)
           flags |= VehicleStateFlags.WaitingAtSignal;
         if (v.rerouteCount > 0) flags |= VehicleStateFlags.Rerouted;
+        if (loadingPassengers) {
+          flags |=
+            v.type === VehicleTypeCode.Jeepney
+              ? VehicleStateFlags.LoadingPassengers
+              : VehicleStateFlags.StandbyAtStation;
+        }
+        if (filteringActive && v.lateralOffsetM > 0.45) flags |= VehicleStateFlags.SideFiltering;
         v.stateFlags = flags;
 
-        // 4. Handle trip completion BEFORE stopLineS (never crosses red at destination node)
+        // 4. Genuine destination arrival BEFORE stopLineS (only path that increments totalArrived)
         if (isFinalEdge && v.s >= finalArrivalS) {
           arrivedIds.add(v.id);
           continue;
         }
 
-        // 5. Handle junction box entry across stopLineS
+        // 5. Junction box entry across stopLineS
         if (!isFinalEdge && v.s > edge.stopLineS) {
           if (!canEnterJunction || !chosenMovement || !signalAllowed) {
             this.redLightViolations += 1;
-            v.s = edge.stopLineS;
+            v.s = Math.min(prevS, edge.stopLineS);
             v.speed = 0;
-            leaderBackS = v.s - v.profile.lengthM;
-            leaderSpeed = 0;
+            this.updateVehiclePose(v);
+            this.upsertVehicleInGrid(v);
+            settledAhead.push({
+              vehicle: v,
+              obstacleId: 0,
+              speed: 0,
+              backS: v.s - v.profile.lengthM,
+              frontS: v.s,
+              latMin: curLatMin,
+              latMax: curLatMax,
+              isTrailing: false,
+              isObstacle: false,
+            });
             continue;
           }
 
           const excess = Math.min(chosenMovement.data.lengthM - 0.05, v.s - edge.stopLineS);
           const enteredS = excess > 0.01 ? excess : 0.01;
+          const entryLateral = v.lateralOffsetM;
+          const entryTrailSeg: TrailSegment = {
+            kind: "edge",
+            edgeIdx: v.edgeIdx,
+            lane: v.lane,
+            entryS: edge.entryOffsetS,
+            exitS: edge.stopLineS,
+            lateralOffsetM: entryLateral,
+          };
 
-          // Record independent crossing audit entry for checkInvariants()
+          // Verify true 2D physical OBB clearance at entry AND across the full movement polyline
+          // before committing stop-line crossing so vehicles never lock mid-box against a protruding queue
+          v.trail.unshift(entryTrailSeg);
+          v.location = "movement";
+          v.movementIdx = chosenMovement.index;
+          v.s = enteredS;
+          v.lateralOffsetM = 0;
+          this.sampleVehiclePose(v, this.checkPose);
+          let entryClear = this.isPhysicalPoseClear(
+            v.id,
+            this.checkPose.x,
+            this.checkPose.y,
+            this.checkPose.ux,
+            this.checkPose.uy,
+            halfL,
+            halfW,
+            0.005,
+          );
+          // Lookahead across the box only rejects STOPPED/crawling blockers (< 1.5 m/s) so moving platoons
+          // maintain full green-phase saturation flow (1,500-2,000 veh/hr/lane) without mid-box lockups.
+          if (entryClear) {
+            const midS = chosenMovement.data.lengthM * 0.5;
+            const endS = chosenMovement.data.lengthM;
+            for (let cp = 0; cp < 2 && entryClear; cp++) {
+              const probeS = cp === 0 ? midS : endS;
+              samplePolylinePose(
+                chosenMovement.data.points,
+                chosenMovement.data.segLengths,
+                chosenMovement.data.segUnits,
+                probeS,
+                0,
+                this.scratchPose,
+              );
+              if (
+                !this.isPhysicalPoseClear(
+                  v.id,
+                  this.scratchPose.x,
+                  this.scratchPose.y,
+                  this.scratchPose.ux,
+                  this.scratchPose.uy,
+                  halfL,
+                  halfW,
+                  0.005,
+                  1.5,
+                )
+              ) {
+                entryClear = false;
+              }
+            }
+          }
+
+          if (!entryClear) {
+            // Yield cleanly behind stopLineS until physical intersection clearance opens (NOT a red-light run)
+            v.trail.shift();
+            v.location = "edge";
+            v.movementIdx = -1;
+            v.lateralOffsetM = entryLateral;
+            v.s = Math.min(prevS, edge.stopLineS);
+            v.speed = 0;
+            this.updateVehiclePose(v);
+            this.upsertVehicleInGrid(v);
+            settledAhead.push({
+              vehicle: v,
+              obstacleId: 0,
+              speed: 0,
+              backS: v.s - v.profile.lengthM,
+              frontS: v.s,
+              latMin: curLatMin,
+              latMax: curLatMax,
+              isTrailing: false,
+              isObstacle: false,
+            });
+            continue;
+          }
+
           this.lastTickCrossings.push({
             vehicleId: v.id,
             nodeIdx: chosenMovement.nodeIdx,
@@ -1428,19 +3271,16 @@ export class TrafficSimulation {
             signalWasGreen: signalAllowed,
           });
 
-          // Retain approach edge in v.trail so followers taking ANY turn respect this car's rear overhang!
-          v.trail.unshift({
-            kind: "edge",
-            edgeIdx: v.edgeIdx,
-            lane: v.lane,
-            entryS: edge.entryOffsetS,
-            exitS: edge.stopLineS,
-          });
-          v.location = "movement";
-          v.movementIdx = chosenMovement.index;
-          v.s = enteredS;
+          v.targetLateralOffsetM = 0;
+          v.plannedStopS = -1;
+          v.stopDwellTicks = 0;
           v.stateFlags = VehicleStateFlags.InIntersection;
           this.pruneVehicleTrail(v);
+          v.x = this.checkPose.x;
+          v.y = this.checkPose.y;
+          v.ux = this.checkPose.ux;
+          v.uy = this.checkPose.uy;
+          this.upsertVehicleInGrid(v);
 
           let mSpans = movementSpans.get(chosenMovement.index);
           if (!mSpans) {
@@ -1449,9 +3289,14 @@ export class TrafficSimulation {
           }
           mSpans.push({
             vehicle: v,
+            obstacleId: 0,
+            speed: v.speed,
             backS: Math.max(0, v.s - v.profile.lengthM),
             frontS: v.s,
+            latMin: -halfW,
+            latMax: halfW,
             isTrailing: false,
+            isObstacle: false,
           });
 
           let activeSet = activeMovementsByNode.get(chosenMovement.nodeIdx);
@@ -1461,23 +3306,123 @@ export class TrafficSimulation {
           }
           activeSet.add(chosenMovement.index);
 
-          // CRITICAL (High #1 fix): keep this vehicle's rear overhang as leader for trailing cars
-          // on the SAME approach lane during this tick!
+          // Retain trailing rear overhang in settledAhead at its exact approach lateral band
           const rearOverhangOnEdge = edge.stopLineS - (v.profile.lengthM - enteredS);
           if (rearOverhangOnEdge < edge.stopLineS) {
-            leaderBackS = rearOverhangOnEdge;
-            leaderSpeed = v.speed;
+            settledAhead.push({
+              vehicle: v,
+              obstacleId: 0,
+              speed: v.speed,
+              backS: Math.max(edge.entryOffsetS, rearOverhangOnEdge),
+              frontS: edge.stopLineS,
+              latMin: entryLateral - halfW,
+              latMax: entryLateral + halfW,
+              isTrailing: true,
+              isObstacle: false,
+            });
           }
           continue;
         }
 
-        leaderBackS = v.s - v.profile.lengthM;
-        leaderSpeed = v.speed;
+        // 6. Normal forward advance along edge: enforce true 2D physical OBB separation (curved bends, adjacent lanes)
+        if (v.s > prevS + 1e-6) {
+          this.sampleVehiclePose(v, this.checkPose);
+          if (
+            !this.isPhysicalPoseClear(
+              v.id,
+              this.checkPose.x,
+              this.checkPose.y,
+              this.checkPose.ux,
+              this.checkPose.uy,
+              halfL,
+              halfW,
+              0.005,
+            )
+          ) {
+            const midS = prevS + (v.s - prevS) * 0.5;
+            v.s = midS;
+            this.sampleVehiclePose(v, this.checkPose);
+            if (
+              midS > prevS + 0.01 &&
+              this.isPhysicalPoseClear(
+                v.id,
+                this.checkPose.x,
+                this.checkPose.y,
+                this.checkPose.ux,
+                this.checkPose.uy,
+                halfL,
+                halfW,
+                0.005,
+              )
+            ) {
+              v.speed = (midS - prevS) / this.dtSec;
+            } else {
+              // On tight two-way bends, try hugging slightly right (+0.35 / +0.65 m toward curb, OBB-verified)
+              // so opposing vehicles glide past each other instead of locking nose-to-nose.
+              let resolvedByHug = false;
+              if (nearestLeader === null && v.lane === 0) {
+                const origLat = v.lateralOffsetM;
+                const candLats = [origLat + 0.35, origLat + 0.68];
+                for (let cl = 0; cl < candLats.length; cl++) {
+                  const tryLat = candLats[cl];
+                  if (tryLat === undefined || tryLat > 0.95) continue;
+                  if (!this.isLateralOffsetClear(v, tryLat, settledAhead, spans, i + 1)) continue;
+                  v.lateralOffsetM = tryLat;
+                  v.s = midS > prevS + 0.01 ? midS : prevS + 0.08;
+                  this.sampleVehiclePose(v, this.checkPose);
+                  if (
+                    this.isPhysicalPoseClear(
+                      v.id,
+                      this.checkPose.x,
+                      this.checkPose.y,
+                      this.checkPose.ux,
+                      this.checkPose.uy,
+                      halfL,
+                      halfW,
+                      0.005,
+                    )
+                  ) {
+                    v.speed = Math.max(0.5, (v.s - prevS) / this.dtSec);
+                    resolvedByHug = true;
+                    break;
+                  }
+                }
+                if (!resolvedByHug) {
+                  v.lateralOffsetM = origLat;
+                }
+              }
+              if (!resolvedByHug) {
+                v.s = prevS;
+                v.speed = 0;
+                this.sampleVehiclePose(v, this.checkPose);
+              }
+            }
+          }
+          this.pruneVehicleTrail(v);
+          v.x = this.checkPose.x;
+          v.y = this.checkPose.y;
+          v.ux = this.checkPose.ux;
+          v.uy = this.checkPose.uy;
+          this.upsertVehicleInGrid(v);
+        }
+
+        const finalLatMin = v.lateralOffsetM - halfW;
+        const finalLatMax = v.lateralOffsetM + halfW;
+        settledAhead.push({
+          vehicle: v,
+          obstacleId: 0,
+          speed: v.speed,
+          backS: v.s - v.profile.lengthM,
+          frontS: v.s,
+          latMin: finalLatMin,
+          latMax: finalLatMax,
+          isTrailing: false,
+          isObstacle: false,
+        });
       }
     }
   }
 
-  /** Strict legal lane-to-movement lookup: never jumps from another lane's movement. */
   private pickLegalMovement(
     edgeIdx: number,
     lane: number,
@@ -1488,10 +3433,12 @@ export class TrafficSimulation {
 
   private isJunctionBoxClear(
     cm: CompiledMovement,
+    v: VehicleInternal,
+    vehicleHalfW: number,
     edgeLaneSpans: Map<number, SegmentSpan[]>,
     activeMovementsByNode: Map<number, Set<number>>,
+    depth = 0,
   ): boolean {
-    // 1. Conflict reservation check against all movements currently occupied (head OR trailing body!)
     const activeSet = activeMovementsByNode.get(cm.nodeIdx);
     if (activeSet) {
       for (const otherIdx of activeSet) {
@@ -1502,17 +3449,75 @@ export class TrafficSimulation {
       }
     }
 
-    // 2. Downstream exit lane spillback check: block entry when exit lane has a slow/stopped
-    // occupant near entryOffsetS so we don't jam the intersection box.
     const toEdge = this.edges[cm.toEdgeIdx];
     if (!toEdge) return false;
     const toLane = Math.min(toEdge.data.lanes - 1, cm.data.toLane);
     const exitSpans = edgeLaneSpans.get((cm.toEdgeIdx << 4) | toLane);
+    const vehicleLengthM = v.profile.lengthM;
+    const usableExitM = toEdge.stopLineS - toEdge.entryOffsetS;
+
     if (exitSpans && exitSpans.length > 0) {
-      const tailOnExit = this.findLowestBackSpan(exitSpans);
-      if (tailOnExit && tailOnExit.vehicle.speed < 2.5) {
-        if (tailOnExit.backS - toEdge.entryOffsetS < HARD_MIN_GAP_M + 1.2) {
+      const tailOnExit = this.findLowestBackSpanOverlappingLat(
+        exitSpans,
+        -vehicleHalfW,
+        vehicleHalfW,
+      );
+      if (tailOnExit && tailOnExit.speed < 3.0) {
+        const rawUsable = Math.max(HARD_MIN_GAP_M + 1.2, usableExitM - 0.5);
+        // Include IDM standstill gap `v.profile.s0` so a vehicle stopping behind a queue clears
+        // `toEdge.entryOffsetS` completely instead of dangling its rear bumper inside the box.
+        const idmBodyRoom = vehicleLengthM + v.profile.s0 + HARD_MIN_GAP_M;
+        const neededClearance =
+          rawUsable < 20
+            ? Math.min(rawUsable - 0.15, idmBodyRoom)
+            : Math.min(rawUsable * 0.85, idmBodyRoom + 0.4);
+        if (tailOnExit.backS - toEdge.entryOffsetS < neededClearance) {
           return false;
+        }
+      }
+    }
+
+    // Yellow-Box Short-Stub Spillback Guard ("Keep Intersection Open"):
+    // When `toEdge` is an ultra-short dual-node median/offset stub too short to hold the vehicle's
+    // body without dangling its tail inside `cm`, verify the downstream junction past `toEdge` is
+    // also open before pulling onto the stub.
+    if (depth < 2 && usableExitM < vehicleLengthM + v.profile.s0 + 0.5) {
+      const nextRouteEdgeIdx = v.routeEdgeIndices[v.routePos + 2 + depth];
+      if (nextRouteEdgeIdx !== undefined) {
+        // If someone stopped is already sitting on this short stub, don't pile behind them inside the box
+        if (exitSpans && exitSpans.length > 0) {
+          const tailOnExit = this.findLowestBackSpanOverlappingLat(
+            exitSpans,
+            -vehicleHalfW,
+            vehicleHalfW,
+          );
+          if (tailOnExit && tailOnExit.speed < 2.0) {
+            return false;
+          }
+        }
+        const nextMov = this.pickLegalMovement(cm.toEdgeIdx, toLane, nextRouteEdgeIdx);
+        if (nextMov) {
+          const curNode = this.nodes[cm.nodeIdx];
+          const nextNode = this.nodes[toEdge.toNodeIdx];
+          if (
+            nextNode?.control === "signal" &&
+            (curNode?.control !== "signal" || usableExitM < vehicleLengthM * 0.85) &&
+            !this.signals.isMovementGreen(toEdge.toNodeIdx, nextMov.data.id)
+          ) {
+            return false;
+          }
+          if (
+            !this.isJunctionBoxClear(
+              nextMov,
+              v,
+              vehicleHalfW,
+              edgeLaneSpans,
+              activeMovementsByNode,
+              depth + 1,
+            )
+          ) {
+            return false;
+          }
         }
       }
     }
@@ -1520,11 +3525,6 @@ export class TrafficSimulation {
     return true;
   }
 
-  /**
-   * Local-knowledge trial-and-error rerouting (ADR 0001):
-   * When stuck behind a slow leg or trapped in a wrong turn lane, penalize the blocked leg locally
-   * and replan from the upcoming node restricting the first turn to movements legal from `v.lane`.
-   */
   private tryLocalReroute(
     v: VehicleInternal,
     currentEdge: CompiledEdge,
@@ -1537,7 +3537,6 @@ export class TrafficSimulation {
     v.knownPenalties.set(blockedNextEdge, prevPenalty * 4.0);
     v.edgeWaitTicks = 0;
 
-    // Exclude any outgoing leg at toNodeIdx that lacks a legal turn movement from currentEdge/lane
     const reroutePenalties = new Map(v.knownPenalties);
     const outEdges = this.outgoingByNode[currentEdge.toNodeIdx] ?? [];
     for (let i = 0; i < outEdges.length; i++) {
@@ -1551,10 +3550,11 @@ export class TrafficSimulation {
       }
     }
 
+    const routeEdges = v.type === VehicleTypeCode.Bus ? this.arterialEdges : this.edges;
     const newTail = findRoute(
       this.nodes.length,
       this.outgoingByNode,
-      this.edges,
+      routeEdges,
       currentEdge.toNodeIdx,
       v.destNodeIdx,
       reroutePenalties,
@@ -1576,16 +3576,14 @@ export class TrafficSimulation {
         v.routeEdgeIndices = prefix.concat(newTail);
         v.rerouteCount += 1;
         this.totalReroutes += 1;
+        return;
       }
     }
+    // Count failed reroute attempts too so a vehicle with no alternate legal exit stops spinning
+    v.rerouteCount += 1;
   }
 
-  /**
-   * Samples the continuous center-of-body pose (`L * 0.5` behind front bumper `v.s`),
-   * seamlessly walking backwards into `v.trail` across segment boundaries without clamping or freezing.
-   */
-  private updateVehiclePose(v: VehicleInternal): void {
-    const pose = this.scratchPose;
+  private sampleVehiclePose(v: VehicleInternal, pose: SampledPose): void {
     const halfLen = v.profile.lengthM * 0.5;
 
     if (v.location === "edge") {
@@ -1593,12 +3591,9 @@ export class TrafficSimulation {
       if (!edge) return;
       const headInSeg = v.trail.length > 0 ? v.s - edge.entryOffsetS : v.s;
       if (headInSeg >= halfLen || v.trail.length === 0) {
-        const rightOff = laneRightOffset(
-          v.lane,
-          edge.data.lanes,
-          edge.data.laneWidthM,
-          edge.data.oneway,
-        );
+        const rightOff =
+          laneRightOffset(v.lane, edge.data.lanes, edge.data.laneWidthM, edge.data.oneway) +
+          v.lateralOffsetM;
         const centerS = Math.max(0, v.s - halfLen);
         samplePolylinePose(
           edge.data.points,
@@ -1609,7 +3604,7 @@ export class TrafficSimulation {
           pose,
         );
       } else {
-        this.sampleAlongTrail(v.trail, halfLen - Math.max(0, headInSeg), pose);
+        this.sampleAlongTrail(v.trail, halfLen - Math.max(0, headInSeg), pose, v.lateralOffsetM);
       }
     } else {
       const cm = this.movements[v.movementIdx];
@@ -1618,20 +3613,24 @@ export class TrafficSimulation {
         const centerS = Math.max(0, v.s - halfLen);
         samplePolylinePose(cm.data.points, cm.data.segLengths, cm.data.segUnits, centerS, 0, pose);
       } else {
-        this.sampleAlongTrail(v.trail, halfLen - Math.max(0, v.s), pose);
+        this.sampleAlongTrail(v.trail, halfLen - Math.max(0, v.s), pose, 0);
       }
     }
+  }
 
-    v.x = pose.x;
-    v.y = pose.y;
-    v.ux = pose.ux;
-    v.uy = pose.uy;
+  private updateVehiclePose(v: VehicleInternal): void {
+    this.sampleVehiclePose(v, this.scratchPose);
+    v.x = this.scratchPose.x;
+    v.y = this.scratchPose.y;
+    v.ux = this.scratchPose.ux;
+    v.uy = this.scratchPose.uy;
   }
 
   private sampleAlongTrail(
     trail: readonly TrailSegment[],
     backDistM: number,
     out: SampledPose,
+    movementRightOff = 0,
   ): void {
     let rem = backDistM;
     for (let i = 0; i < trail.length; i++) {
@@ -1643,12 +3642,9 @@ export class TrafficSimulation {
         const spanLen = Math.max(0, seg.exitS - seg.entryS);
         if (rem <= spanLen || i === trail.length - 1) {
           const sampleS = Math.max(0, seg.exitS - rem);
-          const rightOff = laneRightOffset(
-            seg.lane,
-            edge.data.lanes,
-            edge.data.laneWidthM,
-            edge.data.oneway,
-          );
+          const rightOff =
+            laneRightOffset(seg.lane, edge.data.lanes, edge.data.laneWidthM, edge.data.oneway) +
+            seg.lateralOffsetM;
           samplePolylinePose(
             edge.data.points,
             edge.data.segLengths,
@@ -1665,7 +3661,14 @@ export class TrafficSimulation {
         if (!cm) continue;
         if (rem <= seg.lengthM || i === trail.length - 1) {
           const sampleS = Math.max(0, seg.lengthM - rem);
-          samplePolylinePose(cm.data.points, cm.data.segLengths, cm.data.segUnits, sampleS, 0, out);
+          samplePolylinePose(
+            cm.data.points,
+            cm.data.segLengths,
+            cm.data.segUnits,
+            sampleS,
+            movementRightOff,
+            out,
+          );
           return;
         }
         rem -= seg.lengthM;
@@ -1673,7 +3676,6 @@ export class TrafficSimulation {
     }
   }
 
-  /** Pack active vehicles into a zero-copy transferable Float32Array (stride 8). */
   packVehicleBuffer(): Float32Array {
     const count = this.vehicles.length;
     const buf = new Float32Array(count * VEHICLE_BUFFER_STRIDE);
@@ -1694,19 +3696,117 @@ export class TrafficSimulation {
   }
 
   /**
-   * Canonical unrounded FNV-1a 32-bit state hash mixing exact IEEE-754 float64 bits
-   * and all mutable simulation state (PRNG, signals, demand, routes, penalties, trails, kinematics).
+   * Computes a compact 1-byte-per-edge live traffic congestion level (`0` = empty road,
+   * `1..255` = free-flow through heavy queue/jam) using clipped head AND trailing body occupancy.
    */
+  computeEdgeCongestion(): Uint8Array {
+    const n = this.edges.length;
+    const weightedCounts = new Float64Array(n);
+    const speedSum = new Float64Array(n);
+    const occupiedLen = new Float64Array(n);
+    const stoppedWeight = new Float64Array(n);
+
+    const addEdgePresence = (eIdx: number, bodyOnEdgeM: number, v: VehicleInternal): void => {
+      if (eIdx < 0 || eIdx >= n || bodyOnEdgeM <= 0.05) return;
+      const frac = Math.min(1, bodyOnEdgeM / v.profile.lengthM);
+      weightedCounts[eIdx] = (weightedCounts[eIdx] ?? 0) + frac;
+      speedSum[eIdx] = (speedSum[eIdx] ?? 0) + v.speed * frac;
+      occupiedLen[eIdx] = (occupiedLen[eIdx] ?? 0) + bodyOnEdgeM + v.profile.s0 * frac;
+      if (v.speed < 1.2) {
+        stoppedWeight[eIdx] = (stoppedWeight[eIdx] ?? 0) + frac;
+      }
+    };
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v) continue;
+      let remBody: number;
+
+      if (v.location === "edge") {
+        const edge = this.edges[v.edgeIdx];
+        if (!edge) continue;
+        const headInSeg =
+          v.trail.length > 0
+            ? Math.min(v.profile.lengthM, Math.max(0, v.s - edge.entryOffsetS))
+            : v.profile.lengthM;
+        addEdgePresence(v.edgeIdx, headInSeg, v);
+        remBody = v.profile.lengthM - headInSeg;
+      } else {
+        remBody = v.profile.lengthM - Math.max(0, v.s);
+      }
+
+      for (let ti = 0; ti < v.trail.length && remBody > 0.05; ti++) {
+        const seg = v.trail[ti];
+        if (!seg) break;
+        if (seg.kind === "edge") {
+          const spanLen = Math.max(0, seg.exitS - seg.entryS);
+          const clipped = Math.min(spanLen, remBody);
+          addEdgePresence(seg.edgeIdx, clipped, v);
+          remBody -= spanLen;
+        } else {
+          remBody -= seg.lengthM;
+        }
+      }
+    }
+
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const c = weightedCounts[i] ?? 0;
+      if (c <= 0) continue;
+      const edge = this.edges[i];
+      if (!edge) continue;
+
+      const avgSpeed = (speedSum[i] ?? 0) / c;
+      const freeSpeed = Math.min(edge.data.maxSpeedMps, 11.5);
+      const speedDrop = freeSpeed > 0.5 ? Math.max(0, Math.min(1, 1 - avgSpeed / freeSpeed)) : 0;
+      const laneCapLen = Math.max(12, edge.data.lengthM * edge.data.lanes);
+      const density = Math.min(1, (occupiedLen[i] ?? 0) / laneCapLen);
+      const stoppedFrac = (stoppedWeight[i] ?? 0) / c;
+
+      // Single moving vehicle cruising freely stays green/teal; queued slow/stopped lines climb amber -> orange -> crimson
+      let score = speedDrop * 0.52 + density * 0.34 + stoppedFrac * 0.14;
+      if (c <= 1.05 && stoppedFrac < 0.05 && speedDrop < 0.45) {
+        score *= 0.6;
+      } else if (c >= 2.8 && stoppedFrac >= 0.65) {
+        score = Math.max(score, 0.82);
+      }
+      const byteVal = Math.max(1, Math.min(255, Math.round(score * 255)));
+      out[i] = byteVal;
+    }
+    return out;
+  }
+
   computeStateHash(): number {
     let h = 0x811c9dc5;
+    const todCode =
+      this.timeOfDay === "morning_rush"
+        ? 1
+        : this.timeOfDay === "midday"
+          ? 2
+          : this.timeOfDay === "evening_rush"
+            ? 3
+            : 4;
     h = fnvMixInt(h, this.tick);
     h = fnvMixInt(h, this.rng.getState());
+    h = fnvMixInt(h, todCode);
+    h = fnvMixInt(h, this.maxVehicles);
+    h = fnvMixFloat64(h, this.spawnRatePerMin);
+    h = fnvMixInt(h, this.enableCurbParking ? 1 : 0);
+    h = fnvMixInt(h, this.enableLocalBehaviors ? 1 : 0);
+    h = fnvMixFloat64(h, this.fleetMix.car);
+    h = fnvMixFloat64(h, this.fleetMix.motorcycle);
+    h = fnvMixFloat64(h, this.fleetMix.jeepney);
+    h = fnvMixFloat64(h, this.fleetMix.tricycle);
+    h = fnvMixFloat64(h, this.fleetMix.etrike);
+    h = fnvMixFloat64(h, this.fleetMix.bus);
+    h = fnvMixInt(h, this.curbObstaclesVersion);
     h = fnvMixInt(h, this.nextVehicleId);
     h = fnvMixInt(h, this.totalSpawned);
     h = fnvMixInt(h, this.totalArrived);
     h = fnvMixInt(h, this.queuedDemand);
     h = fnvMixInt(h, this.totalReroutes);
     h = fnvMixInt(h, this.vehicles.length);
+    h = fnvMixInt(h, this.curbObstacles.length);
     h = fnvMixFloat64(h, this.spawnBudget);
     h = fnvMixFloat64(h, this.totalTravelTimeSec);
 
@@ -1721,12 +3821,22 @@ export class TrafficSimulation {
       h = fnvMixInt(h, s.elapsedTicks);
     }
 
-    // Sort vehicle references by ID so hash is strictly order-independent
+    for (let i = 0; i < this.curbObstacles.length; i++) {
+      const obs = this.curbObstacles[i];
+      if (!obs) continue;
+      h = fnvMixInt(h, obs.id);
+      h = fnvMixInt(h, obs.edgeIdx);
+      h = fnvMixInt(h, obs.remainingTicks);
+      h = fnvMixFloat64(h, obs.s);
+      h = fnvMixFloat64(h, obs.lateralOffsetM);
+    }
+
     const sorted = [...this.vehicles].sort((a, b) => a.id - b.id);
     for (let i = 0; i < sorted.length; i++) {
       const v = sorted[i];
       if (!v) continue;
       h = fnvMixInt(h, v.id);
+      h = fnvMixInt(h, v.type);
       h = fnvMixInt(h, v.location === "edge" ? 1 : 2);
       h = fnvMixInt(h, v.edgeIdx);
       h = fnvMixInt(h, v.lane);
@@ -1738,10 +3848,17 @@ export class TrafficSimulation {
       }
       h = fnvMixFloat64(h, v.s);
       h = fnvMixFloat64(h, v.speed);
+      h = fnvMixFloat64(h, v.lateralOffsetM);
+      h = fnvMixFloat64(h, v.targetLateralOffsetM);
+      h = fnvMixFloat64(h, v.plannedStopS);
+      h = fnvMixInt(h, v.stopDwellTicks);
+      h = fnvMixInt(h, v.stopCompletedOnEdge ? 1 : 0);
       h = fnvMixFloat64(h, v.x);
       h = fnvMixFloat64(h, v.y);
       h = fnvMixInt(h, v.laneChangeCooldown);
       h = fnvMixInt(h, v.edgeWaitTicks);
+      h = fnvMixInt(h, v.stuckTicks);
+      h = fnvMixInt(h, v.boxStuckTicks);
       h = fnvMixInt(h, v.wrongLaneWaitTicks);
       h = fnvMixInt(h, v.totalWaitTicks);
       h = fnvMixInt(h, v.rerouteCount);
@@ -1752,6 +3869,13 @@ export class TrafficSimulation {
         h = fnvMixInt(h, seg.kind === "edge" ? 1 : 2);
         h = fnvMixInt(h, seg.kind === "edge" ? seg.edgeIdx : seg.movementIdx);
         h = fnvMixInt(h, seg.kind === "edge" ? seg.lane : seg.nodeIdx);
+        if (seg.kind === "edge") {
+          h = fnvMixFloat64(h, seg.entryS);
+          h = fnvMixFloat64(h, seg.exitS);
+          h = fnvMixFloat64(h, seg.lateralOffsetM);
+        } else {
+          h = fnvMixFloat64(h, seg.lengthM);
+        }
       }
       if (v.knownPenalties.size > 0) {
         const pKeys = Array.from(v.knownPenalties.keys()).sort((a, b) => a - b);
@@ -1770,13 +3894,54 @@ export class TrafficSimulation {
   getMetrics(includeHash = false): SimMetrics {
     let speedSum = 0;
     let stoppedCount = 0;
+    let loadingCount = 0;
+    let filteringCount = 0;
+    let car = 0;
+    let motorcycle = 0;
+    let jeepney = 0;
+    let tricycle = 0;
+    let etrike = 0;
+    let bus = 0;
+
     const count = this.vehicles.length;
     for (let i = 0; i < count; i++) {
       const v = this.vehicles[i];
       if (!v) continue;
       speedSum += v.speed;
       if (v.speed < 0.5) stoppedCount += 1;
+      if (
+        (v.stateFlags &
+          (VehicleStateFlags.LoadingPassengers | VehicleStateFlags.StandbyAtStation)) !==
+        0
+      ) {
+        loadingCount += 1;
+      }
+      if ((v.stateFlags & VehicleStateFlags.SideFiltering) !== 0) {
+        filteringCount += 1;
+      }
+      switch (v.type) {
+        case VehicleTypeCode.Car:
+          car += 1;
+          break;
+        case VehicleTypeCode.Motorcycle:
+          motorcycle += 1;
+          break;
+        case VehicleTypeCode.Jeepney:
+          jeepney += 1;
+          break;
+        case VehicleTypeCode.Tricycle:
+          tricycle += 1;
+          break;
+        case VehicleTypeCode.ETrike:
+          etrike += 1;
+          break;
+        case VehicleTypeCode.Bus:
+          bus += 1;
+          break;
+      }
     }
+
+    const fleetCounts: FleetCounts = { car, motorcycle, jeepney, tricycle, etrike, bus };
 
     return {
       tick: this.tick,
@@ -1790,6 +3955,10 @@ export class TrafficSimulation {
       avgTravelTimeSec: this.totalArrived > 0 ? this.totalTravelTimeSec / this.totalArrived : 0,
       totalReroutes: this.totalReroutes,
       stateHash: includeHash ? this.computeStateHash() : 0,
+      fleetCounts,
+      parkedObstacleCount: this.curbObstacles.length,
+      loadingCount,
+      filteringCount,
     };
   }
 
@@ -1802,9 +3971,25 @@ export class TrafficSimulation {
       const v = this.vehicles[i];
       if (!v || v.id !== vehicleId) continue;
       const edge = this.edges[v.edgeIdx];
+      let statusLabel = "Driving";
+      if ((v.stateFlags & VehicleStateFlags.LoadingPassengers) !== 0) {
+        statusLabel = "Curbside boarding";
+      } else if ((v.stateFlags & VehicleStateFlags.StandbyAtStation) !== 0) {
+        statusLabel = "Station pickup";
+      } else if ((v.stateFlags & VehicleStateFlags.SideFiltering) !== 0) {
+        statusLabel = "Side-filtering";
+      } else if ((v.stateFlags & VehicleStateFlags.WaitingAtSignal) !== 0) {
+        statusLabel = "Waiting at signal";
+      } else if (v.location === "movement") {
+        statusLabel = "Crossing junction";
+      } else if (v.speed < 0.5) {
+        statusLabel = "Stopped in queue";
+      }
+
       return {
         id: v.id,
         type: v.type,
+        typeLabel: v.profile.label,
         edgeId: edge?.data.id ?? "unknown",
         roadName: edge?.data.name ?? null,
         lane: v.lane,
@@ -1816,18 +4001,18 @@ export class TrafficSimulation {
         rerouteCount: v.rerouteCount,
         inIntersection: v.location === "movement",
         remainingEdges: Math.max(0, v.routeEdgeIndices.length - 1 - v.routePos),
+        statusLabel,
       };
     }
     return null;
   }
 
   /**
-   * Checks all hard M2 invariants independently of internal counters:
-   * - Vehicle conservation (spawned === active + arrived)
-   * - Zero red-light runs (no edge vehicle past stopLineS; every last-tick crossing had green & legal lane)
-   * - Zero NaN/Infinity states
-   * - Zero longitudinal span overlaps across BOTH head and trailing segments on every lane and movement
-   * - Zero simultaneous conflicting movements occupied (including trailing overhangs)
+   * Independent invariant verification:
+   * - Exact conservation (spawned === active + arrived)
+   * - Zero red-light runs (no edge vehicle past stopLineS; every last-tick crossing green + legal lane)
+   * - Zero 2D (longitudinal AND lateral band) overlaps across all vehicles & curb obstacles
+   * - Zero simultaneous conflicting junction movements (head or trail)
    */
   checkInvariants(): InvariantViolation[] {
     const violations: InvariantViolation[] = [];
@@ -1846,7 +4031,6 @@ export class TrafficSimulation {
       });
     }
 
-    // Independent check of every junction entry that occurred during the last tick
     for (let i = 0; i < this.lastTickCrossings.length; i++) {
       const c = this.lastTickCrossings[i];
       if (!c) continue;
@@ -1864,7 +4048,6 @@ export class TrafficSimulation {
       }
     }
 
-    // Independent stop-line and finite-state check across all vehicles
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v) continue;
@@ -1891,7 +4074,6 @@ export class TrafficSimulation {
       }
     }
 
-    // Full cross-bucket span table (includes head AND trailing body segments!)
     const edgeLaneSpans = new Map<number, SegmentSpan[]>();
     const movementSpans = new Map<number, SegmentSpan[]>();
     const activeMovementsByNode = new Map<number, Set<number>>();
@@ -1903,30 +4085,149 @@ export class TrafficSimulation {
       edgeHeadDummy,
     );
 
-    const checkSpanList = (label: string, spans: SegmentSpan[]): void => {
+    const check2DSpans = (label: string, spans: SegmentSpan[]): void => {
       if (spans.length < 2) return;
-      for (let i = 0; i < spans.length - 1; i++) {
-        const lead = spans[i];
-        const fol = spans[i + 1];
-        if (!lead || !fol || lead.vehicle === fol.vehicle) continue;
-        const gap = lead.backS - fol.frontS;
-        if (gap < -0.01) {
-          violations.push({
-            kind: "overlap",
-            detail: `Overlap on ${label}: veh ${fol.vehicle.id} [${fol.backS.toFixed(2)}, ${fol.frontS.toFixed(2)}] overlaps veh ${lead.vehicle.id} [${lead.backS.toFixed(2)}, ${lead.frontS.toFixed(2)}]`,
-          });
+      for (let i = 0; i < spans.length; i++) {
+        const a = spans[i];
+        if (!a) continue;
+        for (let j = i + 1; j < spans.length; j++) {
+          const b = spans[j];
+          if (!b) continue;
+          // Spans are sorted descending by frontS, so once b.frontS < a.backS no later span can overlap a
+          if (b.frontS <= a.backS + 0.0005) break;
+          if (a.vehicle && a.vehicle === b.vehicle) continue;
+          if (a.isObstacle && b.isObstacle) continue;
+          if (!lateralBandsOverlap(a.latMin, a.latMax, b.latMin, b.latMax)) continue;
+
+          const longGap = Math.min(a.backS - b.frontS, b.backS - a.frontS);
+          if (longGap < -0.0005) {
+            const idA = a.vehicle ? `veh ${a.vehicle.id}` : `obs ${a.obstacleId}`;
+            const idB = b.vehicle ? `veh ${b.vehicle.id}` : `obs ${b.obstacleId}`;
+            violations.push({
+              kind: "overlap",
+              detail: `2D overlap on ${label}: ${idB} [${b.backS.toFixed(2)},${b.frontS.toFixed(2)} lat ${b.latMin.toFixed(2)}..${b.latMax.toFixed(2)}] overlaps ${idA} [${a.backS.toFixed(2)},${a.frontS.toFixed(2)} lat ${a.latMin.toFixed(2)}..${a.latMax.toFixed(2)}]`,
+            });
+          }
         }
       }
     };
 
     for (const [k, spans] of edgeLaneSpans.entries()) {
-      checkSpanList(`edgeLane ${k}`, spans);
+      check2DSpans(`edgeLane ${k}`, spans);
     }
     for (const [mIdx, spans] of movementSpans.entries()) {
-      checkSpanList(`movement ${mIdx}`, spans);
+      check2DSpans(`movement ${mIdx}`, spans);
     }
 
-    // Verify no two conflicting movements at any junction are simultaneously occupied (head or trail)
+    // Independent world-space 2D OBB (SAT) footprint check across ALL active vehicles & curb obstacles
+    // (catches cross-lane, movement-seam, and curved-bend physical penetrations regardless of lane partitioning)
+    const verifyCells = new Map<number, SpatialEntry[]>();
+    const verifyEntries: SpatialEntry[] = [];
+    const addVerifyEntry = (e: SpatialEntry): void => {
+      verifyEntries.push(e);
+      const reach = e.halfL + e.halfW + 0.2;
+      const minX = Math.floor((e.x - reach) / SPATIAL_CELL_M);
+      const maxX = Math.floor((e.x + reach) / SPATIAL_CELL_M);
+      const minY = Math.floor((e.y - reach) / SPATIAL_CELL_M);
+      const maxY = Math.floor((e.y + reach) / SPATIAL_CELL_M);
+      e.cellMinX = minX;
+      e.cellMaxX = maxX;
+      e.cellMinY = minY;
+      e.cellMaxY = maxY;
+      for (let cx = minX; cx <= maxX; cx++) {
+        for (let cy = minY; cy <= maxY; cy++) {
+          const key = spatialCellKey(cx, cy);
+          const bucket = verifyCells.get(key);
+          if (bucket) bucket.push(e);
+          else verifyCells.set(key, [e]);
+        }
+      }
+    };
+
+    for (let i = 0; i < this.curbObstacles.length; i++) {
+      const obs = this.curbObstacles[i];
+      if (!obs) continue;
+      addVerifyEntry({
+        vehicleId: 0,
+        obstacleId: obs.id,
+        x: obs.x,
+        y: obs.y,
+        ux: obs.ux,
+        uy: obs.uy,
+        speed: 0,
+        halfL: obs.lengthM * 0.5,
+        halfW: obs.widthM * 0.5,
+        cellMinX: 0,
+        cellMaxX: -1,
+        cellMinY: 0,
+        cellMaxY: -1,
+      });
+    }
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v) continue;
+      addVerifyEntry({
+        vehicleId: v.id,
+        obstacleId: 0,
+        x: v.x,
+        y: v.y,
+        ux: v.ux,
+        uy: v.uy,
+        speed: v.speed,
+        halfL: v.profile.lengthM * 0.5,
+        halfW: v.profile.widthM * 0.5,
+        cellMinX: 0,
+        cellMaxX: -1,
+        cellMinY: 0,
+        cellMaxY: -1,
+      });
+    }
+
+    const reportedPairs = new Set<string>();
+    for (let i = 0; i < verifyEntries.length; i++) {
+      const a = verifyEntries[i];
+      if (!a || a.vehicleId === 0) continue; // Only check vehicle-vs-vehicle and vehicle-vs-obstacle
+      for (let cx = a.cellMinX; cx <= a.cellMaxX; cx++) {
+        for (let cy = a.cellMinY; cy <= a.cellMaxY; cy++) {
+          const bucket = verifyCells.get(spatialCellKey(cx, cy));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const b = bucket[bi];
+            if (!b || b === a) continue;
+            if (b.vehicleId > 0 && b.vehicleId < a.vehicleId) continue;
+            const pen = obbPenetrationM(
+              a.x,
+              a.y,
+              a.ux,
+              a.uy,
+              a.halfL,
+              a.halfW,
+              b.x,
+              b.y,
+              b.ux,
+              b.uy,
+              b.halfL,
+              b.halfW,
+            );
+            if (pen > 0.001) {
+              const pairKey =
+                b.vehicleId > 0
+                  ? `v${a.vehicleId}:v${b.vehicleId}`
+                  : `v${a.vehicleId}:o${b.obstacleId}`;
+              if (!reportedPairs.has(pairKey)) {
+                reportedPairs.add(pairKey);
+                const labelB = b.vehicleId > 0 ? `veh ${b.vehicleId}` : `obs ${b.obstacleId}`;
+                violations.push({
+                  kind: "overlap",
+                  detail: `2D OBB physical overlap (${pen.toFixed(3)} m): veh ${a.vehicleId} overlaps ${labelB}`,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
     for (const [nodeIdx, activeSet] of activeMovementsByNode.entries()) {
       if (activeSet.size < 2) continue;
       const arr = Array.from(activeSet);

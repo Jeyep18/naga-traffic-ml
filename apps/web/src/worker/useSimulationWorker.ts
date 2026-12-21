@@ -1,4 +1,4 @@
-import type { SignalRuntimeState } from "@naga/sim-core";
+import type { CurbObstacleSnapshot, SignalRuntimeState } from "@naga/sim-core";
 import { type RefObject, useEffect, useRef } from "react";
 
 import type { DistrictBundle } from "@/data/schemas";
@@ -11,6 +11,10 @@ export interface LiveSimFrameRef {
   interpolator: TrafficSnapshotInterpolator;
   signalLightByNodeId: Map<string, SignalRuntimeState>;
   signalVersion: number;
+  curbObstacles: CurbObstacleSnapshot[];
+  obstacleVersion: number;
+  edgeCongestion: Uint8Array | null;
+  congestionVersion: number;
 }
 
 /**
@@ -37,7 +41,15 @@ export function applyWorkerMessage(
     }
     frameState.signalVersion += 1;
 
+    if (msg.curbObstacles !== undefined) {
+      frameState.curbObstacles = msg.curbObstacles;
+      frameState.obstacleVersion += 1;
+    }
+
     const st = useAppStore.getState();
+    if (msg.stations !== undefined) {
+      st.setStations(msg.stations);
+    }
     if (st.selectedNodeId !== null) {
       const liveSig = frameState.signalLightByNodeId.get(st.selectedNodeId) ?? null;
       if (
@@ -62,6 +74,10 @@ export function applyWorkerMessage(
   }
 
   if (msg.type === "metrics") {
+    if (msg.edgeCongestion !== undefined) {
+      frameState.edgeCongestion = msg.edgeCongestion;
+      frameState.congestionVersion += 1;
+    }
     const st = useAppStore.getState();
     st.setSimMetrics(msg.metrics);
     if (st.selectedNodeId !== null) {
@@ -83,6 +99,10 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     interpolator: new TrafficSnapshotInterpolator(),
     signalLightByNodeId: new Map(),
     signalVersion: 0,
+    curbObstacles: [],
+    obstacleVersion: 0,
+    edgeCongestion: null,
+    congestionVersion: 0,
   });
 
   const workerRef = useRef<Worker | null>(null);
@@ -94,6 +114,8 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
   const simResetNonce = useAppStore((s) => s.simResetNonce);
   const maxVehicles = useAppStore((s) => s.maxVehicles);
   const spawnRatePerMin = useAppStore((s) => s.spawnRatePerMin);
+  const timeOfDay = useAppStore((s) => s.timeOfDay);
+  const enableCurbParking = useAppStore((s) => s.enableCurbParking);
   const followedVehicleId = useAppStore((s) => s.followedVehicleId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
 
@@ -114,6 +136,10 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     const frameState = frameRef.current;
     frameState.interpolator.clear();
     frameState.signalLightByNodeId.clear();
+    frameState.curbObstacles = [];
+    frameState.obstacleVersion += 1;
+    frameState.edgeCongestion = null;
+    frameState.congestionVersion += 1;
 
     const store = useAppStore.getState();
 
@@ -144,6 +170,8 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       seed: store.simSeed,
       maxVehicles: store.maxVehicles,
       spawnRatePerMin: store.spawnRatePerMin,
+      timeOfDay: store.timeOfDay,
+      enableCurbParking: store.enableCurbParking,
       running: store.simRunning,
       speed: store.simSpeed,
       warmupTicks: 150,
@@ -198,6 +226,20 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
 
   useEffect(() => {
     workerRef.current?.postMessage({
+      type: "set_time_of_day",
+      timeOfDay,
+    } satisfies MainToWorkerMessage);
+  }, [timeOfDay]);
+
+  useEffect(() => {
+    workerRef.current?.postMessage({
+      type: "set_curb_parking",
+      enabled: enableCurbParking,
+    } satisfies MainToWorkerMessage);
+  }, [enableCurbParking]);
+
+  useEffect(() => {
+    workerRef.current?.postMessage({
       type: "follow_vehicle",
       vehicleId: followedVehicleId,
     } satisfies MainToWorkerMessage);
@@ -213,6 +255,10 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
 
     frameRef.current.interpolator.clear();
     frameRef.current.signalLightByNodeId.clear();
+    frameRef.current.curbObstacles = [];
+    frameRef.current.obstacleVersion += 1;
+    frameRef.current.edgeCongestion = null;
+    frameRef.current.congestionVersion += 1;
 
     const st = useAppStore.getState();
     workerRef.current?.postMessage({
@@ -221,6 +267,8 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       seed: simSeed,
       maxVehicles: st.maxVehicles,
       spawnRatePerMin: st.spawnRatePerMin,
+      timeOfDay: st.timeOfDay,
+      enableCurbParking: st.enableCurbParking,
       running: st.simRunning,
     } satisfies MainToWorkerMessage);
   }, [simResetNonce, simSeed]);
