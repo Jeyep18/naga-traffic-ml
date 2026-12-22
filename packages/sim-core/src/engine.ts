@@ -24,6 +24,7 @@ import { SeededRng } from "./prng";
 import { findRoute, type RoutableEdge } from "./router";
 import type { ScenarioEdit } from "./scenario";
 import { longestQueuePhase, SIGNAL_DECISION_TICKS, SIGNAL_SENSOR_RANGE_M } from "./signalControl";
+import { policyPhase, TRAINED_SIGNAL_POLICY } from "./signalPolicy";
 import { SignalController } from "./signals";
 import {
   type CurbObstacleSnapshot,
@@ -320,7 +321,7 @@ function spatialCellKey(cx: number, cy: number): number {
   return ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
 }
 
-const SIGNAL_CONTROL_CODES = { fixed: 0, longest_queue: 1, external: 2 } as const;
+const SIGNAL_CONTROL_CODES = { fixed: 0, longest_queue: 1, external: 2, ai: 3 } as const;
 
 /** Derives the curb-parking RNG stream from the run seed. */
 const PARKING_SEED_SALT = 0x5f3759df;
@@ -345,6 +346,7 @@ export class TrafficSimulation {
     new Map();
   readonly signals: SignalController;
   private signalControl: SignalControlMode;
+  private readonly baseSignalControl: SignalControlMode;
   /** Signals with a phase to choose, in node order. */
   private readonly choiceSignals: { nodeIndex: number; phases: PhaseLanes[] }[] = [];
 
@@ -434,7 +436,8 @@ export class TrafficSimulation {
     this.network = network;
     this.nodes = network.nodes;
     this.signals = new SignalController(network.nodes, this.dtSec);
-    this.signalControl = options.signalControl ?? "fixed";
+    this.baseSignalControl = options.signalControl ?? "fixed";
+    this.signalControl = this.baseSignalControl;
     this.signals.setAdaptive(this.signalControl !== "fixed");
 
     this.nodeIndexById = new Map();
@@ -1703,6 +1706,7 @@ export class TrafficSimulation {
     this.signals.resetAllOverrides();
     this.jeepneyStopPolicy = "anywhere";
     let desiredCurbParking = this.baseCurbParking;
+    let desiredSignalControl = this.baseSignalControl;
 
     const explicitClosed = new Set<number>();
 
@@ -1760,6 +1764,10 @@ export class TrafficSimulation {
           else this.disabledSignalNodeIds.delete(edit.nodeId);
           break;
         }
+        case "set_signal_control": {
+          desiredSignalControl = edit.control;
+          break;
+        }
         case "set_jeepney_stops": {
           this.jeepneyStopPolicy = edit.policy;
           break;
@@ -1775,6 +1783,7 @@ export class TrafficSimulation {
 
     // 3. Reconcile curb parking toggle (no-op if unchanged; uses its own RNG stream)
     this.setCurbParkingEnabled(desiredCurbParking);
+    this.setSignalControl(desiredSignalControl);
 
     // 4. Cancel active mid-block jeepney stop plans when switched to marked-stops-only
     if (this.jeepneyStopPolicy === "marked_stops_only") {
@@ -2036,9 +2045,12 @@ export class TrafficSimulation {
 
     this.towWedgedVehicles();
 
-    if (this.signalControl === "longest_queue" && this.tick % SIGNAL_DECISION_TICKS === 0) {
+    const control = this.signalControl;
+    if (control !== "fixed" && control !== "external" && this.tick % SIGNAL_DECISION_TICKS === 0) {
       for (const obs of this.getSignalObservations()) {
-        this.requestSignalPhase(obs.nodeIndex, longestQueuePhase(obs));
+        const phase =
+          control === "ai" ? policyPhase(TRAINED_SIGNAL_POLICY, obs) : longestQueuePhase(obs);
+        this.requestSignalPhase(obs.nodeIndex, phase);
       }
     }
   }

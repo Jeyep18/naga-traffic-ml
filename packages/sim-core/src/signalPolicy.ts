@@ -4,6 +4,7 @@
  * feature function feeds training and the browser, so both always see identical inputs.
  */
 
+import trainedPolicy from "./signalPolicy.json" with { type: "json" };
 import type { SignalObservation } from "./types";
 
 export const SIGNAL_FEATURE_COUNT = 10;
@@ -20,6 +21,9 @@ export interface SignalPolicy {
   readonly linear: readonly number[];
   readonly layers: readonly PolicyLayer[];
 }
+
+/** The policy shipped with the app. See docs/decisions/0002-m5-signal-control.md. */
+export const TRAINED_SIGNAL_POLICY = trainedPolicy as SignalPolicy;
 
 /** Features of each phase: its own detectors, the signal's timing, and its strongest rival. */
 export function signalFeatures(obs: SignalObservation): number[][] {

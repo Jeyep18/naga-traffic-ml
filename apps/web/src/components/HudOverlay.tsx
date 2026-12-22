@@ -49,7 +49,13 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import type { DistrictBundle, EdgeData, NodeData } from "@/data/schemas";
 import { cn } from "@/lib/utils";
-import { NAGA_LANDMARKS, SIM_SPEEDS, useAppStore } from "@/store/useAppStore";
+import {
+  deriveSignalControlFromEdits,
+  NAGA_LANDMARKS,
+  type SignalControlChoice,
+  SIM_SPEEDS,
+  useAppStore,
+} from "@/store/useAppStore";
 
 interface HudOverlayProps {
   bundle: DistrictBundle;
@@ -351,6 +357,7 @@ function SelectedSignalCard({
   node,
   liveState,
   effectiveGreenSecs,
+  signalControl,
   isDisabled,
   onSetPhaseGreen,
   onToggleEnabled,
@@ -359,6 +366,7 @@ function SelectedSignalCard({
   node: NodeData;
   liveState: SignalRuntimeState | null;
   effectiveGreenSecs: readonly number[];
+  signalControl: SignalControlChoice;
   isDisabled: boolean;
   onSetPhaseGreen: (phaseIndex: number, nextGreenSec: number, defaultGreenSec: number) => void;
   onToggleEnabled: () => void;
@@ -375,6 +383,8 @@ function SelectedSignalCard({
         : liveState?.light === "all_red"
           ? "All-Red"
           : null;
+  // Signals with one phase have nothing to choose, so they always run their set times
+  const isAdaptive = signalControl !== "fixed" && phases.length > 1;
   const hasTimingEdit = phases.some(
     (p, idx) => (effectiveGreenSecs[idx] ?? p.greenSec) !== p.greenSec,
   );
@@ -415,7 +425,7 @@ function SelectedSignalCard({
             <span className="tabular-nums text-muted-foreground">
               {isDisabled
                 ? "Drivers yield on box clearance"
-                : `${(liveState.remainingTicks * 0.1).toFixed(1)} s remaining`}
+                : `${isAdaptive && liveState.light === "green" ? "Up to " : ""}${(liveState.remainingTicks * 0.1).toFixed(1)} s remaining`}
             </span>
           </div>
           <Badge variant={!isDisabled && liveState.light === "green" ? "default" : "outline"}>
@@ -430,6 +440,12 @@ function SelectedSignalCard({
             <span>Green duration (live edit)</span>
             <ProvenanceBadge source={node.signalConfig?.timingSource ?? "estimated"} />
           </div>
+          {isAdaptive && (
+            <p className="text-xs text-muted-foreground">
+              {SIGNAL_CONTROL_LABELS[signalControl]} sets the green time now. These times apply
+              again with Fixed.
+            </p>
+          )}
           {phases.map((p, idx) => {
             const curGreen = effectiveGreenSecs[idx] ?? p.greenSec;
             const minG = Math.max(5, p.minGreenSec);
@@ -454,7 +470,7 @@ function SelectedSignalCard({
                   <Button
                     variant="outline"
                     size="icon"
-                    disabled={isDisabled || curGreen <= minG}
+                    disabled={isDisabled || isAdaptive || curGreen <= minG}
                     onClick={() => onSetPhaseGreen(idx, Math.max(minG, curGreen - 5), p.greenSec)}
                     aria-label={`Decrease ${p.name} green time by 5 seconds`}
                     className="size-11"
@@ -472,7 +488,7 @@ function SelectedSignalCard({
                   <Button
                     variant="outline"
                     size="icon"
-                    disabled={isDisabled || curGreen >= maxG}
+                    disabled={isDisabled || isAdaptive || curGreen >= maxG}
                     onClick={() => onSetPhaseGreen(idx, Math.min(maxG, curGreen + 5), p.greenSec)}
                     aria-label={`Increase ${p.name} green time by 5 seconds`}
                     className="size-11"
@@ -497,6 +513,21 @@ function SelectedSignalCard({
     </section>
   );
 }
+
+const HEAVY_SPAWN_RATE = 100;
+
+const SIGNAL_CONTROL_LABELS: Readonly<Record<SignalControlChoice, string>> = {
+  fixed: "Fixed",
+  longest_queue: "Longest queue",
+  ai: "AI",
+};
+
+/** Claims match the final test in docs/decisions/0002-m5-signal-control.md. */
+const SIGNAL_CONTROL_HINTS: Readonly<Record<SignalControlChoice, string>> = {
+  fixed: "Each light runs its set green times.",
+  longest_queue: "Every 5 s, each light serves the side with the most waiting vehicles.",
+  ai: "Trained in this simulator. In our tests it cut time on the road by 13% compared with Fixed, about level with Longest queue. Some drivers wait longer. Not a forecast for real Naga traffic.",
+};
 
 const TOUR_STEPS = [
   {
@@ -538,6 +569,8 @@ function formatEditLabel(edit: ScenarioEdit, edgeById: ReadonlyMap<string, EdgeD
       return `Signal at ${formatSignalName(edit.nodeId, edgeById)}, phase ${edit.phaseIndex + 1}: ${edit.greenSec}s green`;
     case "toggle_signal":
       return `Signal at ${formatSignalName(edit.nodeId, edgeById)}: ${edit.enabled ? "Active" : "Yield only"}`;
+    case "set_signal_control":
+      return `Traffic lights: ${SIGNAL_CONTROL_LABELS[edit.control]}`;
     case "set_jeepney_stops":
       return edit.policy === "marked_stops_only"
         ? "Jeepneys: Marked stops only"
@@ -600,6 +633,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const setTimeOfDay = useAppStore((s) => s.setTimeOfDay);
   const enableCurbParking = useAppStore((s) => s.enableCurbParking);
   const setEnableCurbParking = useAppStore((s) => s.setEnableCurbParking);
+  const setSignalControl = useAppStore((s) => s.setSignalControl);
   const jeepneyStopPolicy = useAppStore((s) => s.jeepneyStopPolicy);
   const setJeepneyStopPolicy = useAppStore((s) => s.setJeepneyStopPolicy);
   const startBenchmark = useAppStore((s) => s.startBenchmark);
@@ -634,6 +668,8 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const advanceTour = useAppStore((s) => s.advanceTour);
   const dismissTour = useAppStore((s) => s.dismissTour);
   const reopenTour = useAppStore((s) => s.reopenTour);
+
+  const signalControl = deriveSignalControlFromEdits(sandboxEdits);
 
   const { network, buildings } = bundle;
   const stats = network.stats;
@@ -729,7 +765,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               Naga Traffic Sandbox
             </h1>
             <span className="hidden text-xs text-muted-foreground sm:inline">
-              M3 Sandbox · Centro, Panganiban &amp; Magsaysay
+              M5 Sandbox · Centro, Panganiban &amp; Magsaysay
             </span>
           </div>
           <Separator orientation="vertical" className="mx-1 h-7" />
@@ -1114,6 +1150,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                 node={selectedNode}
                 liveState={selectedSignalState}
                 effectiveGreenSecs={selectedNodeGreenSecs}
+                signalControl={signalControl}
                 isDisabled={selectedNodeDisabled}
                 onSetPhaseGreen={(phaseIdx, nextSec, defaultSec) =>
                   setSignalPhaseGreen(selectedNode.id, phaseIdx, nextSec, defaultSec)
@@ -1183,6 +1220,37 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                   <Trash2 data-icon="inline-start" aria-hidden="true" />
                   Clear all
                 </Button>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">Traffic light control</span>
+                <div
+                  role="group"
+                  aria-label="Traffic light control"
+                  aria-describedby="signal-control-hint"
+                  className="grid grid-cols-3 gap-1"
+                >
+                  {(["fixed", "longest_queue", "ai"] as const).map((control) => (
+                    <Button
+                      key={control}
+                      variant={
+                        signalControl !== control
+                          ? "outline"
+                          : control === "fixed"
+                            ? "secondary"
+                            : "default"
+                      }
+                      aria-pressed={signalControl === control}
+                      onClick={() => setSignalControl(control)}
+                      className="min-h-11 px-2 text-xs font-medium"
+                    >
+                      {SIGNAL_CONTROL_LABELS[control]}
+                    </Button>
+                  ))}
+                </div>
+                <p id="signal-control-hint" className="text-xs text-pretty text-muted-foreground">
+                  {SIGNAL_CONTROL_HINTS[signalControl]}
+                </p>
               </div>
 
               <div className="flex flex-col gap-1">
@@ -1342,7 +1410,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               <div
                 role="group"
                 aria-label="Traffic demand preset"
-                className="grid grid-cols-3 gap-1"
+                className="grid grid-cols-4 gap-1"
               >
                 <Button
                   variant={spawnRatePerMin === lightSpawnRate ? "secondary" : "outline"}
@@ -1363,6 +1431,15 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                   className="min-h-11 px-2 text-xs font-medium"
                 >
                   Default
+                </Button>
+                <Button
+                  variant={spawnRatePerMin === HEAVY_SPAWN_RATE ? "secondary" : "outline"}
+                  aria-pressed={spawnRatePerMin === HEAVY_SPAWN_RATE}
+                  onClick={() => setSpawnRatePerMin(HEAVY_SPAWN_RATE)}
+                  title={`${HEAVY_SPAWN_RATE} trips per minute, more than these roads can clear`}
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  Heavy
                 </Button>
                 <Button
                   variant={spawnRatePerMin >= 600 ? "secondary" : "outline"}

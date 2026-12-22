@@ -22,6 +22,10 @@ export type ScenarioEdit =
       readonly greenSec: number;
     }
   | { readonly type: "toggle_signal"; readonly nodeId: string; readonly enabled: boolean }
+  | {
+      readonly type: "set_signal_control";
+      readonly control: "fixed" | "longest_queue" | "ai";
+    }
   | { readonly type: "set_jeepney_stops"; readonly policy: JeepneyStopPolicy }
   | { readonly type: "set_curb_parking"; readonly enabled: boolean };
 
@@ -36,7 +40,6 @@ export interface ScenarioConfigV1 {
     readonly vehicleMix: ScenarioVehicleMix;
   };
   readonly edits: readonly ScenarioEdit[];
-  readonly controller: "fixed" | "actuated" | "rl_onnx";
 }
 
 export const CURRENT_SCENARIO_VERSION = 1 as const;
@@ -59,7 +62,6 @@ export const DEFAULT_SCENARIO_V1: ScenarioConfigV1 = {
     },
   },
   edits: [],
-  controller: "fixed",
 };
 
 function requireFiniteNumber(val: unknown, fallback: number, fieldName: string): number {
@@ -134,6 +136,15 @@ function parseScenarioEdit(raw: unknown, idx: number): ScenarioEdit {
         throw new Error(`Invalid scenario edit[${idx}].enabled: expected boolean.`);
       }
       return { type: "toggle_signal", nodeId: requireId("nodeId"), enabled };
+    }
+    case "set_signal_control": {
+      const control = e["control"];
+      if (control !== "fixed" && control !== "longest_queue" && control !== "ai") {
+        throw new Error(
+          `Invalid scenario edit[${idx}].control: expected 'fixed', 'longest_queue' or 'ai'.`,
+        );
+      }
+      return { type: "set_signal_control", control };
     }
     case "set_jeepney_stops": {
       const policy = e["policy"];
@@ -240,10 +251,6 @@ export function migrateScenario(raw: unknown): ScenarioConfigV1 {
     bus: bus / sum,
   };
 
-  const controllerRaw = obj["controller"];
-  const controller: "fixed" | "actuated" | "rl_onnx" =
-    controllerRaw === "actuated" || controllerRaw === "rl_onnx" ? controllerRaw : "fixed";
-
   if (obj["edits"] !== undefined && !Array.isArray(obj["edits"])) {
     throw new Error("Invalid scenario field 'edits': expected an array.");
   }
@@ -261,6 +268,5 @@ export function migrateScenario(raw: unknown): ScenarioConfigV1 {
       vehicleMix,
     },
     edits,
-    controller,
   };
 }

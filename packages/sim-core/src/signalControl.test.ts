@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { TrafficSimulation } from "./engine";
 import { longestQueuePhase } from "./signalControl";
+import { policyPhase, signalFeatures, TRAINED_SIGNAL_POLICY } from "./signalPolicy";
 import { SignalController } from "./signals";
 import type { SignalObservation, SimNetwork, SimNode, SimOptions } from "./types";
 
@@ -142,6 +143,57 @@ describe("adaptive signal control", () => {
     }
     expect(outside.getSignalStates()).toEqual(builtIn.getSignalStates());
     expect(outside.getMetrics(false)).toEqual(builtIn.getMetrics(false));
+  });
+});
+
+describe("trained signal policy", () => {
+  it("gives every phase its own detectors, the signal's timing, and its strongest rival", () => {
+    const obs: SignalObservation = {
+      nodeIndex: 0,
+      nodeId: "n",
+      phaseIndex: 0,
+      greenSec: 30,
+      canSwitch: true,
+      phases: [
+        { queued: 1, detected: 2, redSec: 0, exitOccupancy: 0.5 },
+        { queued: 4, detected: 6, redSec: 30, exitOccupancy: 0.25 },
+      ],
+    };
+    expect(signalFeatures(obs)).toEqual([
+      [0.1, 0.2, 0, 0.5, 1, 0.5, 0.4, 0.6, 0.5, 0.25],
+      [0.4, 0.6, 0.5, 0.25, 0, 0.5, 0.1, 0.2, 0, 0.5],
+    ]);
+  });
+
+  it("runs from a sandbox edit exactly as it did in the tests, and undo restores fixed timing", () => {
+    const edited = new TrafficSimulation(net, OPTIONS);
+    const untouched = new TrafficSimulation(net, OPTIONS);
+    const outside = new TrafficSimulation(net, { ...OPTIONS, signalControl: "external" });
+    edited.applyEdits([{ type: "set_signal_control", control: "ai" }]);
+    expect(edited.computeStateHash()).not.toBe(untouched.computeStateHash());
+    edited.applyEdits([]);
+    expect(edited.computeStateHash()).toBe(untouched.computeStateHash());
+
+    edited.applyEdits([{ type: "set_signal_control", control: "ai" }]);
+    for (let t = 1; t <= 3000; t++) {
+      edited.step();
+      outside.step();
+      if (t % 10 === 0) expect(edited.checkInvariants()).toEqual([]);
+      if (t % 50 !== 0) continue;
+      for (const obs of outside.getSignalObservations()) {
+        outside.requestSignalPhase(obs.nodeIndex, policyPhase(TRAINED_SIGNAL_POLICY, obs));
+      }
+    }
+    expect(edited.getMetrics(false)).toEqual(outside.getMetrics(false));
+
+    // Changing control mid-run is safe in both directions
+    for (const control of ["longest_queue", "fixed", "ai", "fixed"] as const) {
+      edited.applyEdits([{ type: "set_signal_control", control }]);
+      for (let t = 1; t <= 300; t++) {
+        edited.step();
+        expect(edited.checkInvariants()).toEqual([]);
+      }
+    }
   });
 });
 

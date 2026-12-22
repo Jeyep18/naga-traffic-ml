@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { NAGA_LANDMARKS, useAppStore } from "./useAppStore";
+import { deriveSignalControlFromEdits, NAGA_LANDMARKS, useAppStore } from "./useAppStore";
 
 describe("useAppStore held-control cleanup and instant keyboard commands", () => {
   it("clears held D-pad movement when switching camera mode or jumping landmarks", () => {
@@ -26,5 +26,27 @@ describe("useAppStore held-control cleanup and instant keyboard commands", () =>
     useAppStore.getState().resetCamera(true);
     expect(useAppStore.getState().heldMove).toEqual({ forward: 0, right: 0 });
     expect(useAppStore.getState().cameraCommand.instant).toBe(true);
+  });
+});
+
+describe("traffic light control", () => {
+  it("is one undoable edit, and choosing Fixed removes it", () => {
+    const control = () => deriveSignalControlFromEdits(useAppStore.getState().sandboxEdits);
+    const s = useAppStore.getState();
+    s.clearAllSandboxEdits();
+    expect(control()).toBe("fixed");
+
+    s.setSignalControl("longest_queue");
+    s.setSignalControl("ai");
+    expect(useAppStore.getState().sandboxEdits).toEqual([
+      { type: "set_signal_control", control: "ai" },
+    ]);
+    s.undoSandboxEdit();
+    expect(control()).toBe("longest_queue");
+    s.redoSandboxEdit();
+    expect(control()).toBe("ai");
+
+    s.setSignalControl("fixed");
+    expect(useAppStore.getState().sandboxEdits).toEqual([]);
   });
 });

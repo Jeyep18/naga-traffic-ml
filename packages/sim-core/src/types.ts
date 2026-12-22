@@ -309,10 +309,11 @@ export const enum VehicleStateFlags {
  * - `fixed`: each phase runs for its configured green time;
  * - `longest_queue`: every 5 s, switch to the phase with the most vehicles near its stop lines, plus a
  *   bonus for time spent on red;
+ * - `ai`: every 5 s, the trained policy picks the phase;
  * - `external`: the caller decides through `requestSignalPhase` (used for training).
  * Outside `fixed`, a green lasts until switched or until the phase's maximum green.
  */
-export type SignalControlMode = "fixed" | "longest_queue" | "external";
+export type SignalControlMode = "fixed" | "longest_queue" | "ai" | "external";
 
 export interface SignalPhaseObservation {
   /** Slow or stopped vehicles in the lanes this phase serves, within detector range. */

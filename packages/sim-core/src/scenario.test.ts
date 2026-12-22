@@ -30,6 +30,14 @@ describe("Scenario migration & strict v1 validation", () => {
     expect(res.edits.length).toBe(7);
   });
 
+  it("reads the traffic light control edit and rejects unknown controls", () => {
+    const edit = { type: "set_signal_control", control: "ai" };
+    expect(migrateScenario({ v: 1, edits: [edit] }).edits).toEqual([edit]);
+    expect(() => migrateScenario({ v: 1, edits: [{ ...edit, control: "external" }] })).toThrow(
+      /control/,
+    );
+  });
+
   it("rejects unknown future versions and missing version fields", () => {
     expect(() => migrateScenario({ v: 99 })).toThrow(/Unsupported scenario version 99/);
     expect(() => migrateScenario({ seed: 1 })).toThrow(/missing integer version/);

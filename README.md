@@ -1,12 +1,14 @@
 # Naga Traffic Sandbox
 
-An interactive 3D browser sandbox for simulating traffic on Naga City's real OpenStreetMap roads (Centro, Panganiban Drive, Magsaysay Avenue, and Balatas), with offline-trained ML features planned for later milestones.
+An interactive 3D browser sandbox for simulating traffic on Naga City's real OpenStreetMap roads (Centro, Panganiban Drive, Magsaysay Avenue, and Balatas), with traffic lights that can be run by a policy trained offline in the simulator.
 
 > **Disclaimer:** This is a synthetic traffic simulation built for learning and exploration. Its outputs and ML features learn from simulated behavior only and are not a forecast of real-world Naga City traffic or urban planning advice.
 
 ## Current status
 
 - **M1 (World):** Offline Python OSM pipeline (Geofabrik Philippines extract -> `network.json`, `buildings.json`, `water.json`), 3D architectural maquette in React Three Fiber + Three.js, Overview and Street camera modes with touch and keyboard controls, road/signal provenance inspector (`OSM` vs `Estimated`), FPS monitor, and Low-Quality phone mode.
+- **M2 to M4:** Live traffic simulation in a Web Worker, sandbox edits with Undo and Before vs After, and the local Naga fleet.
+- **M5 (Traffic lights):** Fixed, longest-queue and trained AI signal control. See [docs/handoff/m5.md](docs/handoff/m5.md) for results and limits.
 
 ## Local development
 

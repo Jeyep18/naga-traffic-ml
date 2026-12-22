@@ -31,6 +31,7 @@ export {
   SIGNAL_FEATURE_COUNT,
   signalFeatures,
   type SignalPolicy,
+  TRAINED_SIGNAL_POLICY,
 } from "./signalPolicy";
 export { SignalController } from "./signals";
 export {

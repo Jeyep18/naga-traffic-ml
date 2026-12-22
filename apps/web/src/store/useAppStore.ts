@@ -125,6 +125,8 @@ function editTargetKey(edit: ScenarioEdit): string {
       return `set_signal_timing:${edit.nodeId}:${edit.phaseIndex}`;
     case "toggle_signal":
       return `toggle_signal:${edit.nodeId}`;
+    case "set_signal_control":
+      return "set_signal_control";
     case "set_jeepney_stops":
       return "set_jeepney_stops";
     case "set_curb_parking":
@@ -150,6 +152,12 @@ export function deriveCurbParkingFromEdits(edits: readonly ScenarioEdit[]): bool
     if (e?.type === "set_curb_parking") enabled = e.enabled;
   }
   return enabled;
+}
+
+export type SignalControlChoice = Extract<ScenarioEdit, { type: "set_signal_control" }>["control"];
+
+export function deriveSignalControlFromEdits(edits: readonly ScenarioEdit[]): SignalControlChoice {
+  return edits.find((e) => e.type === "set_signal_control")?.control ?? "fixed";
 }
 
 export function deriveJeepneyStopPolicyFromEdits(
@@ -280,6 +288,7 @@ interface AppState {
     defaultGreenSec: number,
   ) => void;
   toggleSignalEnabled: (nodeId: string) => void;
+  setSignalControl: (control: SignalControlChoice) => void;
   setJeepneyStopPolicy: (policy: JeepneyStopPolicy) => void;
   removeSandboxEditAt: (index: number) => void;
   undoSandboxEdit: () => void;
@@ -657,6 +666,16 @@ export const useAppStore = create<AppState>((set) => ({
         s.sandboxEdits,
         { type: "toggle_signal", nodeId, enabled: alreadyDisabled },
         alreadyDisabled,
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  setSignalControl: (control) =>
+    set((s) => {
+      if (deriveSignalControlFromEdits(s.sandboxEdits) === control) return s;
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "set_signal_control", control },
+        control === "fixed",
       );
       return commitSandboxEdits(s, nextEdits);
     }),
