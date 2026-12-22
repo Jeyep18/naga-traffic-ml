@@ -76,4 +76,40 @@ describe("SignalController", () => {
     expect(ctrl.getSignalState(0)?.phaseIndex).toBe(0);
     expect(ctrl.getSignalState(0)?.light).toBe("green");
   });
+
+  it("supports live green-time edits, safe mid-green shortening, signal toggle, and reset", () => {
+    const ctrl = new SignalController([signalNode]);
+
+    // Lengthen phase 0 from 10 s to 20 s
+    expect(ctrl.setPhaseGreenSec("n1", 0, 20)).toBe(true);
+    expect(ctrl.getPhaseGreenSecs("n1")).toEqual([20, 8]);
+
+    // Advance 12 s -> still green (past original 10 s!)
+    for (let i = 0; i < 120; i++) ctrl.step(0.1);
+    expect(ctrl.getSignalState(0)?.light).toBe("green");
+    expect(ctrl.isMovementGreen(0, "m-ew")).toBe(true);
+
+    // Shorten phase 0 to 8 s mid-green -> must safely enter yellow on the next tick (never jump straight to conflicting green)
+    expect(ctrl.setPhaseGreenSec("n1", 0, 8)).toBe(true);
+    ctrl.step(0.1);
+    expect(ctrl.getSignalState(0)?.light).toBe("yellow");
+    expect(ctrl.isMovementGreen(0, "m-ew")).toBe(false);
+    expect(ctrl.isMovementGreen(0, "m-ns")).toBe(false);
+
+    // Clamps out-of-range edits to [minGreenSec, maxGreenSec]
+    expect(ctrl.setPhaseGreenSec("n1", 0, 1)).toBe(true);
+    expect(ctrl.getPhaseGreenSecs("n1")?.[0]).toBe(5);
+    expect(ctrl.setPhaseGreenSec("n1", 0, 500)).toBe(true);
+    expect(ctrl.getPhaseGreenSecs("n1")?.[0]).toBe(60);
+
+    // Disable signal -> acts as unsignalized (movements allowed subject to box clearance)
+    expect(ctrl.setSignalEnabled("n1", false)).toBe(true);
+    expect(ctrl.isMovementGreen(0, "m-ew")).toBe(true);
+    expect(ctrl.isMovementGreen(0, "m-ns")).toBe(true);
+
+    // Reset restores defaults cleanly
+    ctrl.resetAllOverrides();
+    expect(ctrl.getPhaseGreenSecs("n1")).toEqual([10, 8]);
+    expect(ctrl.isMovementGreen(0, "m-ew")).toBe(false);
+  });
 });

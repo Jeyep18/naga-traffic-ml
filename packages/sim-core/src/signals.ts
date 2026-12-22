@@ -8,7 +8,8 @@ import type { SignalLight, SignalRuntimeState, SimNode, SimSignalPhase } from ".
 interface CompiledPhase {
   readonly phase: SimSignalPhase;
   readonly allowedSet: ReadonlySet<string>;
-  readonly greenTicks: number;
+  readonly defaultGreenTicks: number;
+  greenTicks: number;
   readonly yellowTicks: number;
   readonly allRedTicks: number;
 }
@@ -17,6 +18,7 @@ interface SignalSlot {
   readonly nodeIndex: number;
   readonly nodeId: string;
   readonly phases: readonly CompiledPhase[];
+  enabled: boolean;
   phaseIndex: number;
   light: SignalLight;
   elapsedTicks: number;
@@ -26,6 +28,7 @@ interface SignalSlot {
 
 export class SignalController {
   private readonly slotsByNodeIndex: Map<number, SignalSlot> = new Map();
+  private readonly slotsByNodeId: Map<string, SignalSlot> = new Map();
   private readonly orderedSlots: SignalSlot[] = [];
   private readonly ticksPerSecond: number;
 
@@ -48,18 +51,23 @@ export class SignalController {
         continue;
       }
 
-      const compiled: CompiledPhase[] = node.signalConfig.phases.map((phase) => ({
-        phase,
-        allowedSet: new Set(phase.allowedMovementIds),
-        greenTicks: Math.max(1, Math.round(phase.greenSec * this.ticksPerSecond)),
-        yellowTicks: Math.max(1, Math.round(phase.yellowSec * this.ticksPerSecond)),
-        allRedTicks: Math.max(0, Math.round(phase.allRedSec * this.ticksPerSecond)),
-      }));
+      const compiled: CompiledPhase[] = node.signalConfig.phases.map((phase) => {
+        const defaultGreenTicks = Math.max(1, Math.round(phase.greenSec * this.ticksPerSecond));
+        return {
+          phase,
+          allowedSet: new Set(phase.allowedMovementIds),
+          defaultGreenTicks,
+          greenTicks: defaultGreenTicks,
+          yellowTicks: Math.max(1, Math.round(phase.yellowSec * this.ticksPerSecond)),
+          allRedTicks: Math.max(0, Math.round(phase.allRedSec * this.ticksPerSecond)),
+        };
+      });
 
       const slot: SignalSlot = {
         nodeIndex: i,
         nodeId: node.id,
         phases: compiled,
+        enabled: true,
         phaseIndex: 0,
         light: "green",
         elapsedTicks: 0,
@@ -76,6 +84,7 @@ export class SignalController {
       }
 
       this.slotsByNodeIndex.set(i, slot);
+      this.slotsByNodeId.set(node.id, slot);
       this.orderedSlots.push(slot);
     }
   }
@@ -84,7 +93,7 @@ export class SignalController {
   step(_dtSec?: number): void {
     for (let i = 0; i < this.orderedSlots.length; i++) {
       const slot = this.orderedSlots[i];
-      if (slot) this.advanceSlot(slot);
+      if (slot && slot.enabled) this.advanceSlot(slot);
     }
   }
 
@@ -151,10 +160,70 @@ export class SignalController {
     return true;
   }
 
-  /** Returns true only when the node is in active GREEN for the given movement ID. */
+  /**
+   * M3 Sandbox edit: live update of a phase's green duration (clamped to `[minGreenSec, maxGreenSec]`).
+   * Only changes the configured duration, so edits stay reversible: a green already past the shortened
+   * duration moves to yellow + all_red on the next `step()`, and a disabled signal stays frozen.
+   */
+  setPhaseGreenSec(nodeId: string, phaseIndex: number, greenSec: number): boolean {
+    const slot = this.slotsByNodeId.get(nodeId);
+    if (!slot) return false;
+    const phase = slot.phases[phaseIndex];
+    if (!phase) return false;
+    const minSec = Math.max(5, phase.phase.minGreenSec);
+    const maxSec = Math.min(120, Math.max(minSec, phase.phase.maxGreenSec));
+    const clampedSec = Math.max(minSec, Math.min(maxSec, Math.round(greenSec)));
+    const nextTicks = clampedSec * this.ticksPerSecond;
+    phase.greenTicks = nextTicks;
+    return true;
+  }
+
+  /** M3 Sandbox edit: toggle a signalized junction active or unsignalized (yield-controlled). */
+  setSignalEnabled(nodeId: string, enabled: boolean): boolean {
+    const slot = this.slotsByNodeId.get(nodeId);
+    if (!slot) return false;
+    slot.enabled = enabled;
+    return true;
+  }
+
+  /** Restores all signal phases and enabled flags back to base network defaults (for idempotent edit replay). */
+  resetAllOverrides(): void {
+    for (let i = 0; i < this.orderedSlots.length; i++) {
+      const slot = this.orderedSlots[i];
+      if (!slot) continue;
+      slot.enabled = true;
+      for (let p = 0; p < slot.phases.length; p++) {
+        const ph = slot.phases[p];
+        if (ph) ph.greenTicks = ph.defaultGreenTicks;
+      }
+    }
+  }
+
+  /** Returns effective green durations (s) for every phase of `nodeId`, or null if unsignalized. */
+  getPhaseGreenSecs(nodeId: string): number[] | null {
+    const slot = this.slotsByNodeId.get(nodeId);
+    if (!slot) return null;
+    return slot.phases.map((ph) => Math.round(ph.greenTicks / this.ticksPerSecond));
+  }
+
+  /** Returns compact deterministic configuration signature for canonical state hashing. */
+  getConfigHashEntries(): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < this.orderedSlots.length; i++) {
+      const slot = this.orderedSlots[i];
+      if (!slot) continue;
+      out.push(slot.nodeIndex, slot.enabled ? 1 : 0);
+      for (let p = 0; p < slot.phases.length; p++) {
+        out.push(slot.phases[p]?.greenTicks ?? 0);
+      }
+    }
+    return out;
+  }
+
+  /** Returns true only when the node is in active GREEN for the given movement ID (or unsignalized/disabled). */
   isMovementGreen(nodeIndex: number, movementId: string): boolean {
     const slot = this.slotsByNodeIndex.get(nodeIndex);
-    if (!slot) return true; // Unsignalized node
+    if (!slot || !slot.enabled) return true; // Unsignalized or disabled signal node
     if (slot.light !== "green") return false;
     const cur = slot.phases[slot.phaseIndex];
     return cur ? cur.allowedSet.has(movementId) : false;

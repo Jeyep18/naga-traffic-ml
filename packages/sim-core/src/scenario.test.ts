@@ -17,6 +17,8 @@ describe("Scenario migration & strict v1 validation", () => {
         { type: "set_lanes", edgeId: "e15", lanes: 3 },
         { type: "set_signal_timing", nodeId: "n1", phaseIndex: 0, greenSec: 35 },
         { type: "toggle_signal", nodeId: "n2", enabled: false },
+        { type: "set_jeepney_stops", policy: "marked_stops_only" },
+        { type: "set_curb_parking", enabled: false },
       ],
     });
     expect(res.v).toBe(CURRENT_SCENARIO_VERSION);
@@ -25,7 +27,7 @@ describe("Scenario migration & strict v1 validation", () => {
     expect(res.demand.vehicleMix.car).toBeCloseTo(0.4, 5);
     expect(res.demand.vehicleMix.motorcycle).toBeCloseTo(0.4, 5);
     expect(res.demand.vehicleMix.jeepney).toBeCloseTo(0.2, 5);
-    expect(res.edits.length).toBe(5);
+    expect(res.edits.length).toBe(7);
   });
 
   it("rejects unknown future versions and missing version fields", () => {
@@ -44,6 +46,12 @@ describe("Scenario migration & strict v1 validation", () => {
     expect(() =>
       migrateScenario({ v: 1, edits: [{ type: "set_lanes", edgeId: "e1", lanes: 99 }] }),
     ).toThrow(/lanes/);
+    expect(() =>
+      migrateScenario({ v: 1, edits: [{ type: "set_jeepney_stops", policy: "invalid_mode" }] }),
+    ).toThrow(/policy/);
+    expect(() =>
+      migrateScenario({ v: 1, edits: [{ type: "set_curb_parking", enabled: "yes" }] }),
+    ).toThrow(/enabled/);
     expect(() => migrateScenario({ v: 1, demand: { vehicleMix: { car: Infinity } } })).toThrow(
       /finite number/,
     );

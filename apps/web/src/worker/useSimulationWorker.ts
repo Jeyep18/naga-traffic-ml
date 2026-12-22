@@ -10,6 +10,7 @@ import type { MainToWorkerMessage, WorkerToMainMessage } from "./simProtocol";
 export interface LiveSimFrameRef {
   interpolator: TrafficSnapshotInterpolator;
   signalLightByNodeId: Map<string, SignalRuntimeState>;
+  disabledSignalNodeIds: Set<string>;
   signalVersion: number;
   curbObstacles: CurbObstacleSnapshot[];
   obstacleVersion: number;
@@ -78,8 +79,23 @@ export function applyWorkerMessage(
       frameState.edgeCongestion = msg.edgeCongestion;
       frameState.congestionVersion += 1;
     }
+    if (msg.disabledSignalNodeIds !== undefined) {
+      frameState.disabledSignalNodeIds = new Set(msg.disabledSignalNodeIds);
+      frameState.signalVersion += 1;
+    }
     const st = useAppStore.getState();
     st.setSimMetrics(msg.metrics);
+    st.setSandboxRuntimeState({
+      ...(msg.closedEdgeIds !== undefined ? { closedEdgeIds: msg.closedEdgeIds } : {}),
+      ...(msg.oneWayOverrideEdgeIds !== undefined
+        ? { oneWayOverrideEdgeIds: msg.oneWayOverrideEdgeIds }
+        : {}),
+      ...(msg.disabledSignalNodeIds !== undefined
+        ? { disabledSignalNodeIds: msg.disabledSignalNodeIds }
+        : {}),
+      ...(msg.signalTimings !== undefined ? { signalTimings: msg.signalTimings } : {}),
+      ...(msg.comparison !== undefined ? { comparison: msg.comparison } : {}),
+    });
     if (st.selectedNodeId !== null) {
       st.setSelectedSignalState(frameState.signalLightByNodeId.get(st.selectedNodeId) ?? null);
     }
@@ -98,6 +114,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
   const frameRef = useRef<LiveSimFrameRef>({
     interpolator: new TrafficSnapshotInterpolator(),
     signalLightByNodeId: new Map(),
+    disabledSignalNodeIds: new Set(),
     signalVersion: 0,
     curbObstacles: [],
     obstacleVersion: 0,
@@ -115,7 +132,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
   const maxVehicles = useAppStore((s) => s.maxVehicles);
   const spawnRatePerMin = useAppStore((s) => s.spawnRatePerMin);
   const timeOfDay = useAppStore((s) => s.timeOfDay);
-  const enableCurbParking = useAppStore((s) => s.enableCurbParking);
+  const sandboxEdits = useAppStore((s) => s.sandboxEdits);
   const followedVehicleId = useAppStore((s) => s.followedVehicleId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
 
@@ -136,6 +153,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     const frameState = frameRef.current;
     frameState.interpolator.clear();
     frameState.signalLightByNodeId.clear();
+    frameState.disabledSignalNodeIds.clear();
     frameState.curbObstacles = [];
     frameState.obstacleVersion += 1;
     frameState.edgeCongestion = null;
@@ -172,6 +190,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       spawnRatePerMin: store.spawnRatePerMin,
       timeOfDay: store.timeOfDay,
       enableCurbParking: store.enableCurbParking,
+      edits: store.sandboxEdits,
       running: store.simRunning,
       speed: store.simSpeed,
       warmupTicks: 150,
@@ -231,12 +250,15 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     } satisfies MainToWorkerMessage);
   }, [timeOfDay]);
 
+  const mountedEditsRef = useRef(sandboxEdits);
   useEffect(() => {
+    if (sandboxEdits === mountedEditsRef.current) return;
+    mountedEditsRef.current = sandboxEdits;
     workerRef.current?.postMessage({
-      type: "set_curb_parking",
-      enabled: enableCurbParking,
+      type: "apply_edits",
+      edits: sandboxEdits,
     } satisfies MainToWorkerMessage);
-  }, [enableCurbParking]);
+  }, [sandboxEdits]);
 
   useEffect(() => {
     workerRef.current?.postMessage({
@@ -245,7 +267,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     } satisfies MainToWorkerMessage);
   }, [followedVehicleId]);
 
-  // Handle explicit Reset (t = 0) with fresh run generation so in-flight frames are rejected
+  // Handle explicit Reset / Replay from 00:00 with fresh run generation so in-flight frames are rejected
   const mountedResetRef = useRef(0);
   useEffect(() => {
     if (simResetNonce === mountedResetRef.current) return;
@@ -269,6 +291,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       spawnRatePerMin: st.spawnRatePerMin,
       timeOfDay: st.timeOfDay,
       enableCurbParking: st.enableCurbParking,
+      edits: st.sandboxEdits,
       running: st.simRunning,
     } satisfies MainToWorkerMessage);
   }, [simResetNonce, simSeed]);

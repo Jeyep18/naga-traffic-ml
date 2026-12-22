@@ -31,6 +31,7 @@ export {
   type FleetCounts,
   type FleetMixWeights,
   type InvariantViolation,
+  type JeepneyStopPolicy,
   type NagaStandbyStation,
   type PhaseArbitration,
   type Point2D,

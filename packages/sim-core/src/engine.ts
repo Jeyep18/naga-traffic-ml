@@ -22,12 +22,14 @@ import {
 } from "./nagaLocalData";
 import { SeededRng } from "./prng";
 import { findRoute, type RoutableEdge } from "./router";
+import type { ScenarioEdit } from "./scenario";
 import { SignalController } from "./signals";
 import {
   type CurbObstacleSnapshot,
   type FleetCounts,
   type FleetMixWeights,
   type InvariantViolation,
+  type JeepneyStopPolicy,
   type NagaStandbyStation,
   type SignalRuntimeState,
   type SimEdge,
@@ -285,6 +287,9 @@ function spatialCellKey(cx: number, cy: number): number {
   return ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
 }
 
+/** Derives the curb-parking RNG stream from the run seed. */
+const PARKING_SEED_SALT = 0x5f3759df;
+
 export class TrafficSimulation {
   readonly dtSec: number;
   readonly seed: number;
@@ -292,16 +297,25 @@ export class TrafficSimulation {
   private spawnRatePerMin: number;
   private timeOfDay: TimeOfDayId;
   private fleetMix: FleetMixWeights;
+  private readonly baseCurbParking: boolean;
   private enableCurbParking: boolean;
   private readonly enableLocalBehaviors: boolean;
+  private jeepneyStopPolicy: JeepneyStopPolicy;
 
   private readonly rng: SeededRng;
+  /** Separate stream so toggling curb parking never shifts trip demand or the rest of the run. */
+  private parkingRng: SeededRng;
   readonly signals: SignalController;
 
   private readonly network: SimNetwork;
   private readonly nodes: readonly SimNode[];
   private readonly edges: CompiledEdge[];
   private readonly arterialEdges: RoutableEdge[];
+  private readonly baseArterialAllowed: boolean[] = [];
+  private readonly reverseEdgeByIdx: Map<number, number> = new Map();
+  private readonly activeClosedEdgeIndices: Set<number> = new Set();
+  private readonly activeOnewayEdgeIndices: Set<number> = new Set();
+  private readonly disabledSignalNodeIds: Set<string> = new Set();
   private readonly edgeIndexById: Map<string, number>;
   private readonly nodeIndexById: Map<string, number>;
   private readonly outgoingByNode: number[][];
@@ -342,6 +356,8 @@ export class TrafficSimulation {
   private queuedDemand = 0;
   private totalSpawned = 0;
   private totalArrived = 0;
+  /** Trips that ended short of their destination because road closures left no route. */
+  private totalAbandoned = 0;
   private totalTravelTimeSec = 0;
   private totalReroutes = 0;
   private redLightViolations = 0;
@@ -366,9 +382,12 @@ export class TrafficSimulation {
     this.fleetMix = this.normalizeMix({ ...profileMix, ...options.fleetMix });
     const isNagaDistrict = network.districtId.includes("naga");
     this.enableLocalBehaviors = options.enableLocalBehaviors ?? isNagaDistrict;
-    this.enableCurbParking = options.enableCurbParking ?? isNagaDistrict;
+    this.baseCurbParking = options.enableCurbParking ?? isNagaDistrict;
+    this.enableCurbParking = this.baseCurbParking;
+    this.jeepneyStopPolicy = options.jeepneyStopPolicy ?? "anywhere";
 
     this.rng = new SeededRng(this.seed);
+    this.parkingRng = new SeededRng(this.seed ^ PARKING_SEED_SALT);
     this.network = network;
     this.nodes = network.nodes;
     this.signals = new SignalController(network.nodes, this.dtSec);
@@ -413,6 +432,7 @@ export class TrafficSimulation {
 
       // Strict arterial bus corridor subgraph so 11.2 m CBD buses stay exclusively on wide passable avenues
       const isBusAllowed = isNagaDistrict ? isBusCorridorEdge(e) : true;
+      this.baseArterialAllowed.push(isBusAllowed);
       this.arterialEdges.push({
         index: i,
         fromNodeIdx: fromIdx,
@@ -430,6 +450,30 @@ export class TrafficSimulation {
         stopLineS - entryOffsetS >= 52 && e.highway !== "trunk" && !(isBusAllowed && e.lanes === 1);
       if (allowCurbParkingHere) {
         this.parkableEdgeIndices.push(i);
+      }
+    }
+
+    // Index reverse-direction sibling edges (for two-way -> one-way sandbox edits)
+    for (let i = 0; i < this.edges.length; i++) {
+      const e = this.edges[i];
+      if (!e || e.fromNodeIdx < 0 || e.toNodeIdx < 0) continue;
+      const revOuts = this.outgoingByNode[e.toNodeIdx];
+      if (!revOuts) continue;
+      let fallbackRev = -1;
+      for (let j = 0; j < revOuts.length; j++) {
+        const candIdx = revOuts[j];
+        if (candIdx === undefined || candIdx === i) continue;
+        const cand = this.edges[candIdx];
+        if (!cand || cand.toNodeIdx !== e.fromNodeIdx) continue;
+        if (cand.data.name === e.data.name) {
+          this.reverseEdgeByIdx.set(i, candIdx);
+          fallbackRev = -1;
+          break;
+        }
+        if (fallbackRev < 0) fallbackRev = candIdx;
+      }
+      if (fallbackRev >= 0) {
+        this.reverseEdgeByIdx.set(i, fallbackRev);
       }
     }
 
@@ -884,12 +928,18 @@ export class TrafficSimulation {
     this.rebuildPhysicalGrid();
   }
 
-  /** Rebuilds ONLY indefinite & momentary parked cars without disturbing station standby queues. */
+  /**
+   * Rebuilds ONLY indefinite & momentary parked cars without disturbing station standby queues.
+   * Reseeds the parking stream, restarts obstacle IDs, and ignores sandbox closures, so switching
+   * parking off and on at tick 0 restores exactly the layout a fresh run starts with.
+   */
   private rebuildParkedCars(): void {
     this.curbObstacles = this.curbObstacles.filter(
       (o) => o.kind !== "parked_indefinite" && o.kind !== "parked_momentary",
     );
     this.curbObstaclesVersion += 1;
+    this.parkingRng = new SeededRng(this.seed ^ PARKING_SEED_SALT);
+    this.nextObstacleId = this.curbObstacles.reduce((max, o) => Math.max(max, o.id), 0) + 1;
     if (
       !this.enableLocalBehaviors ||
       !this.enableCurbParking ||
@@ -906,14 +956,15 @@ export class TrafficSimulation {
 
     while (placed < targetIndefinite && attempts < targetIndefinite * 5) {
       attempts += 1;
-      const eIdx = this.parkableEdgeIndices[this.rng.nextInt(this.parkableEdgeIndices.length)];
+      const eIdx =
+        this.parkableEdgeIndices[this.parkingRng.nextInt(this.parkableEdgeIndices.length)];
       if (eIdx === undefined || usedEdges.has(eIdx)) continue;
       const edge = this.edges[eIdx];
       if (!edge) continue;
       const span = edge.stopLineS - edge.entryOffsetS;
       if (span < 42) continue;
 
-      const sPos = edge.entryOffsetS + 16 + this.rng.nextFloat() * Math.max(4, span - 32);
+      const sPos = edge.entryOffsetS + 16 + this.parkingRng.nextFloat() * Math.max(4, span - 32);
       if (!this.isSpotClearOfVehicles(eIdx, 0, sPos, 6.0)) continue;
       if (
         !this.tryAddCurbObstacleChecked(
@@ -935,7 +986,7 @@ export class TrafficSimulation {
 
     const targetMomentary = Math.min(12, Math.floor(this.parkableEdgeIndices.length * 0.06));
     for (let m = 0; m < targetMomentary; m++) {
-      this.trySpawnMomentaryParkedCar();
+      this.trySpawnMomentaryParkedCar(true);
     }
     this.rebuildPhysicalGrid();
   }
@@ -1044,17 +1095,18 @@ export class TrafficSimulation {
     this.curbObstaclesVersion += 1;
   }
 
-  private trySpawnMomentaryParkedCar(): boolean {
+  private trySpawnMomentaryParkedCar(ignoreClosures = false): boolean {
     if (!this.enableCurbParking || this.parkableEdgeIndices.length === 0) return false;
     for (let attempt = 0; attempt < 6; attempt++) {
-      const eIdx = this.parkableEdgeIndices[this.rng.nextInt(this.parkableEdgeIndices.length)];
+      const eIdx =
+        this.parkableEdgeIndices[this.parkingRng.nextInt(this.parkableEdgeIndices.length)];
       if (eIdx === undefined) continue;
       const edge = this.edges[eIdx];
-      if (!edge) continue;
+      if (!edge || (edge.closed && !ignoreClosures)) continue;
       const span = edge.stopLineS - edge.entryOffsetS;
       if (span < 42) continue;
 
-      const sPos = edge.entryOffsetS + 16 + this.rng.nextFloat() * Math.max(4, span - 32);
+      const sPos = edge.entryOffsetS + 16 + this.parkingRng.nextFloat() * Math.max(4, span - 32);
       if (!this.isSpotClearOfVehicles(eIdx, 0, sPos, 10.0)) continue;
       let conflict = false;
       for (let i = 0; i < this.curbObstacles.length; i++) {
@@ -1066,7 +1118,7 @@ export class TrafficSimulation {
       }
       if (conflict) continue;
 
-      const dwellTicks = 180 + this.rng.nextInt(280); // 18-46 s momentary stop
+      const dwellTicks = 180 + this.parkingRng.nextInt(280); // 18-46 s momentary stop
       if (
         this.tryAddCurbObstacleChecked(
           "parked_momentary",
@@ -1340,6 +1392,243 @@ export class TrafficSimulation {
     }
   }
 
+  /**
+   * Idempotently reconciles the canonical list of M3 sandbox edits against the base network.
+   * Safe to call live mid-run or at tick 0. No edit touches the main RNG stream, so undoing any
+   * edit at tick 0 restores the exact state hash.
+   */
+  applyEdits(edits: readonly ScenarioEdit[]): void {
+    // 1. Restore base network overrides cleanly
+    for (let i = 0; i < this.edges.length; i++) {
+      const edge = this.edges[i];
+      const art = this.arterialEdges[i];
+      if (edge) edge.closed = false;
+      if (art) art.closed = !(this.baseArterialAllowed[i] ?? false);
+    }
+    this.activeClosedEdgeIndices.clear();
+    this.activeOnewayEdgeIndices.clear();
+    this.disabledSignalNodeIds.clear();
+    this.signals.resetAllOverrides();
+    this.jeepneyStopPolicy = "anywhere";
+    let desiredCurbParking = this.baseCurbParking;
+
+    const explicitClosed = new Set<number>();
+
+    // 2. Replay canonical edit list in order
+    for (let i = 0; i < edits.length; i++) {
+      const edit = edits[i];
+      if (!edit) continue;
+
+      switch (edit.type) {
+        case "close_edge": {
+          const eIdx = this.edgeIndexById.get(edit.edgeId);
+          if (eIdx !== undefined) {
+            const edge = this.edges[eIdx];
+            const art = this.arterialEdges[eIdx];
+            if (edge) edge.closed = true;
+            if (art) art.closed = true;
+            explicitClosed.add(eIdx);
+            this.activeClosedEdgeIndices.add(eIdx);
+          }
+          break;
+        }
+        case "set_oneway": {
+          const eIdx = this.edgeIndexById.get(edit.edgeId);
+          if (eIdx !== undefined) {
+            const revIdx = this.reverseEdgeByIdx.get(eIdx);
+            if (edit.oneway) {
+              if (revIdx !== undefined) {
+                const revEdge = this.edges[revIdx];
+                const revArt = this.arterialEdges[revIdx];
+                if (revEdge) revEdge.closed = true;
+                if (revArt) revArt.closed = true;
+                this.activeClosedEdgeIndices.add(revIdx);
+                this.activeOnewayEdgeIndices.add(eIdx);
+              }
+            } else {
+              this.activeOnewayEdgeIndices.delete(eIdx);
+              if (revIdx !== undefined && !explicitClosed.has(revIdx)) {
+                const revEdge = this.edges[revIdx];
+                const revArt = this.arterialEdges[revIdx];
+                if (revEdge) revEdge.closed = false;
+                if (revArt) revArt.closed = !(this.baseArterialAllowed[revIdx] ?? false);
+                this.activeClosedEdgeIndices.delete(revIdx);
+              }
+            }
+          }
+          break;
+        }
+        case "set_signal_timing": {
+          this.signals.setPhaseGreenSec(edit.nodeId, edit.phaseIndex, edit.greenSec);
+          break;
+        }
+        case "toggle_signal": {
+          this.signals.setSignalEnabled(edit.nodeId, edit.enabled);
+          if (!edit.enabled) this.disabledSignalNodeIds.add(edit.nodeId);
+          else this.disabledSignalNodeIds.delete(edit.nodeId);
+          break;
+        }
+        case "set_jeepney_stops": {
+          this.jeepneyStopPolicy = edit.policy;
+          break;
+        }
+        case "set_curb_parking": {
+          desiredCurbParking = edit.enabled;
+          break;
+        }
+        case "set_lanes":
+          break;
+      }
+    }
+
+    // 3. Reconcile curb parking toggle (no-op if unchanged; uses its own RNG stream)
+    this.setCurbParkingEnabled(desiredCurbParking);
+
+    // 4. Cancel active mid-block jeepney stop plans when switched to marked-stops-only
+    if (this.jeepneyStopPolicy === "marked_stops_only") {
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i];
+        if (
+          v &&
+          v.type === VehicleTypeCode.Jeepney &&
+          v.plannedStopS > 0 &&
+          !this.trikeStationEdgeIndices.has(v.edgeIdx)
+        ) {
+          v.plannedStopS = -1;
+          v.stopDwellTicks = 0;
+        }
+      }
+    }
+
+    // 5. Deterministically reroute active vehicles whose remaining route hits any closed edge
+    if (this.activeClosedEdgeIndices.size > 0 && this.vehicles.length > 0) {
+      this.rerouteVehiclesAroundClosedEdges();
+    }
+  }
+
+  private rerouteVehiclesAroundClosedEdges(): void {
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v) continue;
+
+      // Vehicles inside an intersection are already committed to routePos + 1; reroute only from routePos + 2 onward.
+      const checkStart = v.location === "movement" ? v.routePos + 2 : v.routePos + 1;
+      let hitsClosed = false;
+      for (let r = checkStart; r < v.routeEdgeIndices.length; r++) {
+        const eIdx = v.routeEdgeIndices[r];
+        if (eIdx !== undefined && this.edges[eIdx]?.closed) {
+          hitsClosed = true;
+          break;
+        }
+      }
+      if (!hitsClosed) continue;
+
+      const anchorRoutePos = v.location === "movement" ? v.routePos + 1 : v.routePos;
+      const anchorEdgeIdx = v.routeEdgeIndices[anchorRoutePos];
+      if (anchorEdgeIdx === undefined) continue;
+      const anchorEdge = this.edges[anchorEdgeIdx];
+      if (!anchorEdge) continue;
+
+      const routeEdges = v.type === VehicleTypeCode.Bus ? this.arterialEdges : this.edges;
+      const reroutePenalties = new Map(v.knownPenalties);
+      const outEdges = this.outgoingByNode[anchorEdge.toNodeIdx] ?? [];
+      const openLegalOuts: number[] = [];
+
+      for (let k = 0; k < outEdges.length; k++) {
+        const outIdx = outEdges[k];
+        if (outIdx === undefined) continue;
+        const hasLegal = this.movementsByEdgePair.has(`${anchorEdge.index}:${outIdx}`);
+        if (!hasLegal) {
+          reroutePenalties.set(outIdx, 1e9);
+        } else if (!routeEdges[outIdx]?.closed) {
+          openLegalOuts.push(outIdx);
+        }
+      }
+
+      const newTail = findRoute(
+        this.nodes.length,
+        this.outgoingByNode,
+        routeEdges,
+        anchorEdge.toNodeIdx,
+        v.destNodeIdx,
+        reroutePenalties,
+        this.seed,
+        v.id,
+      );
+
+      const prefix = v.routeEdgeIndices.slice(0, anchorRoutePos + 1);
+      if (
+        newTail &&
+        newTail.length > 0 &&
+        newTail[0] !== undefined &&
+        this.movementsByEdgePair.has(`${anchorEdge.index}:${newTail[0]}`)
+      ) {
+        v.routeEdgeIndices = prefix.concat(newTail);
+        v.rerouteCount += 1;
+        this.totalReroutes += 1;
+      } else if (openLegalOuts.length > 0 && openLegalOuts[0] !== undefined) {
+        // Destination unreachable due to road closures: divert cleanly onto first deterministic open exit
+        v.routeEdgeIndices = prefix.concat([openLegalOuts[0]]);
+        v.rerouteCount += 1;
+        this.totalReroutes += 1;
+      } else {
+        // Complete dead-end at barricade: end the trip at the end of the current edge (counted as abandoned)
+        v.routeEdgeIndices = prefix;
+      }
+    }
+  }
+
+  getClosedEdgeIds(): string[] {
+    const indices = Array.from(this.activeClosedEdgeIndices).sort((a, b) => a - b);
+    const out: string[] = [];
+    for (let i = 0; i < indices.length; i++) {
+      const id = this.edges[indices[i] ?? -1]?.data.id;
+      if (id) out.push(id);
+    }
+    return out;
+  }
+
+  getOneWayOverrideEdgeIds(): string[] {
+    const indices = Array.from(this.activeOnewayEdgeIndices).sort((a, b) => a - b);
+    const out: string[] = [];
+    for (let i = 0; i < indices.length; i++) {
+      const id = this.edges[indices[i] ?? -1]?.data.id;
+      if (id) out.push(id);
+    }
+    return out;
+  }
+
+  getDisabledSignalNodeIds(): string[] {
+    return Array.from(this.disabledSignalNodeIds).sort();
+  }
+
+  getReverseEdgeId(edgeId: string): string | null {
+    const eIdx = this.edgeIndexById.get(edgeId);
+    if (eIdx === undefined) return null;
+    const revIdx = this.reverseEdgeByIdx.get(eIdx);
+    if (revIdx === undefined) return null;
+    return this.edges[revIdx]?.data.id ?? null;
+  }
+
+  getJeepneyStopPolicy(): JeepneyStopPolicy {
+    return this.jeepneyStopPolicy;
+  }
+
+  getSignalPhaseGreenSecs(nodeId: string): number[] | null {
+    return this.signals.getPhaseGreenSecs(nodeId);
+  }
+
+  getSignalTimingsMap(): Record<string, number[]> {
+    const out: Record<string, number[]> = {};
+    for (let i = 0; i < this.nodes.length; i++) {
+      const node = this.nodes[i];
+      if (!node || node.control !== "signal") continue;
+      const secs = this.signals.getPhaseGreenSecs(node.id);
+      if (secs) out[node.id] = secs;
+    }
+    return out;
+  }
+
   getCurbObstaclesVersion(): number {
     return this.curbObstaclesVersion;
   }
@@ -1431,7 +1720,7 @@ export class TrafficSimulation {
       arrivedIds,
     );
 
-    // 7. Remove genuinely arrived vehicles & update conservation counters
+    // 7. Remove vehicles at the end of their route & update conservation counters
     if (arrivedIds.size > 0) {
       const remaining: VehicleInternal[] = [];
       for (let i = 0; i < this.vehicles.length; i++) {
@@ -1439,8 +1728,13 @@ export class TrafficSimulation {
         if (!v) continue;
         if (arrivedIds.has(v.id)) {
           this.removeVehicleFromGrid(v.id);
-          this.totalArrived += 1;
-          this.totalTravelTimeSec += (this.tick - v.spawnTick) * this.dtSec;
+          const finalEdge = this.edges[v.routeEdgeIndices[v.routeEdgeIndices.length - 1] ?? -1];
+          if (finalEdge?.toNodeIdx === v.destNodeIdx) {
+            this.totalArrived += 1;
+            this.totalTravelTimeSec += (this.tick - v.spawnTick) * this.dtSec;
+          } else {
+            this.totalAbandoned += 1;
+          }
         } else {
           remaining.push(v);
         }
@@ -1815,13 +2109,30 @@ export class TrafficSimulation {
     if (!this.enableLocalBehaviors) return;
 
     const span = edge.stopLineS - edge.entryOffsetS;
-    if (v.type === VehicleTypeCode.Jeepney && v.lane === 0 && span >= 55) {
-      // ~28% chance a jeepney pulls over mid-block along a long Naga corridor to load/unload
-      if (this.rng.nextFloat() < 0.28) {
-        const stopS = edge.entryOffsetS + 20 + this.rng.nextFloat() * Math.max(6, span - 38);
-        if (stopS > v.s + 14 && stopS < edge.stopLineS - 14) {
-          v.plannedStopS = stopS;
-          v.stopDwellTicks = 45 + this.rng.nextInt(45); // 4.5 - 9.0 s boarding dwell
+    if (v.type === VehicleTypeCode.Jeepney && v.lane === 0) {
+      if (this.jeepneyStopPolicy === "marked_stops_only") {
+        // Marked-stops-only policy: jeepneys only load/unload at resolved Naga station bays
+        if (this.trikeStationEdgeIndices.has(edge.index) && span >= 24) {
+          const resolvedBayS = this.trikeStationStopSByEdge.get(edge.index);
+          if (resolvedBayS !== undefined && this.rng.nextFloat() < 0.48) {
+            const stopS = Math.min(
+              edge.stopLineS - 5.5,
+              Math.max(edge.entryOffsetS + 4.5, resolvedBayS),
+            );
+            if (stopS > v.s + 6 && stopS < edge.stopLineS - 4.5) {
+              v.plannedStopS = stopS;
+              v.stopDwellTicks = 45 + this.rng.nextInt(40); // 4.5 - 8.5 s marked-stop boarding dwell
+            }
+          }
+        }
+      } else if (span >= 55) {
+        // Default "anywhere" policy: ~28% chance a jeepney pulls over mid-block along a long Naga corridor
+        if (this.rng.nextFloat() < 0.28) {
+          const stopS = edge.entryOffsetS + 20 + this.rng.nextFloat() * Math.max(6, span - 38);
+          if (stopS > v.s + 14 && stopS < edge.stopLineS - 14) {
+            v.plannedStopS = stopS;
+            v.stopDwellTicks = 45 + this.rng.nextInt(45); // 4.5 - 9.0 s boarding dwell
+          }
         }
       }
     } else if (
@@ -2981,11 +3292,15 @@ export class TrafficSimulation {
 
         if (!isFinalEdge) {
           const nextEdgeIdx = v.routeEdgeIndices[v.routePos + 1];
-          if (nextEdgeIdx !== undefined) {
+          const nextEdgeClosed =
+            nextEdgeIdx !== undefined && (this.edges[nextEdgeIdx]?.closed ?? false);
+          if (nextEdgeIdx !== undefined && !nextEdgeClosed) {
             chosenMovement = this.pickLegalMovement(edgeIdx, v.lane, nextEdgeIdx);
             if (!chosenMovement) {
               wrongLaneBlocked = true;
             }
+          } else if (nextEdgeClosed) {
+            wrongLaneBlocked = true;
           }
 
           let boxBlocked = true;
@@ -3147,7 +3462,7 @@ export class TrafficSimulation {
         if (filteringActive && v.lateralOffsetM > 0.45) flags |= VehicleStateFlags.SideFiltering;
         v.stateFlags = flags;
 
-        // 4. Genuine destination arrival BEFORE stopLineS (only path that increments totalArrived)
+        // 4. Genuine destination arrival BEFORE stopLineS (or the end of a route cut short by closures)
         if (isFinalEdge && v.s >= finalArrivalS) {
           arrivedIds.add(v.id);
           continue;
@@ -3788,21 +4103,42 @@ export class TrafficSimulation {
             : 4;
     h = fnvMixInt(h, this.tick);
     h = fnvMixInt(h, this.rng.getState());
+    h = fnvMixInt(h, this.parkingRng.getState());
     h = fnvMixInt(h, todCode);
     h = fnvMixInt(h, this.maxVehicles);
     h = fnvMixFloat64(h, this.spawnRatePerMin);
     h = fnvMixInt(h, this.enableCurbParking ? 1 : 0);
     h = fnvMixInt(h, this.enableLocalBehaviors ? 1 : 0);
+    h = fnvMixInt(h, this.jeepneyStopPolicy === "marked_stops_only" ? 2 : 1);
+    h = fnvMixInt(h, this.activeClosedEdgeIndices.size);
+    if (this.activeClosedEdgeIndices.size > 0) {
+      const closedSorted = Array.from(this.activeClosedEdgeIndices).sort((a, b) => a - b);
+      for (let i = 0; i < closedSorted.length; i++) {
+        h = fnvMixInt(h, closedSorted[i] ?? -1);
+      }
+    }
+    h = fnvMixInt(h, this.activeOnewayEdgeIndices.size);
+    if (this.activeOnewayEdgeIndices.size > 0) {
+      const owSorted = Array.from(this.activeOnewayEdgeIndices).sort((a, b) => a - b);
+      for (let i = 0; i < owSorted.length; i++) {
+        h = fnvMixInt(h, owSorted[i] ?? -1);
+      }
+    }
+    const sigCfg = this.signals.getConfigHashEntries();
+    h = fnvMixInt(h, sigCfg.length);
+    for (let i = 0; i < sigCfg.length; i++) {
+      h = fnvMixInt(h, sigCfg[i] ?? 0);
+    }
     h = fnvMixFloat64(h, this.fleetMix.car);
     h = fnvMixFloat64(h, this.fleetMix.motorcycle);
     h = fnvMixFloat64(h, this.fleetMix.jeepney);
     h = fnvMixFloat64(h, this.fleetMix.tricycle);
     h = fnvMixFloat64(h, this.fleetMix.etrike);
     h = fnvMixFloat64(h, this.fleetMix.bus);
-    h = fnvMixInt(h, this.curbObstaclesVersion);
     h = fnvMixInt(h, this.nextVehicleId);
     h = fnvMixInt(h, this.totalSpawned);
     h = fnvMixInt(h, this.totalArrived);
+    h = fnvMixInt(h, this.totalAbandoned);
     h = fnvMixInt(h, this.queuedDemand);
     h = fnvMixInt(h, this.totalReroutes);
     h = fnvMixInt(h, this.vehicles.length);
@@ -3949,6 +4285,7 @@ export class TrafficSimulation {
       activeCount: count,
       totalSpawned: this.totalSpawned,
       totalArrived: this.totalArrived,
+      totalAbandoned: this.totalAbandoned,
       queuedDemand: this.queuedDemand,
       stoppedCount,
       avgSpeedMps: count > 0 ? speedSum / count : 0,
@@ -4009,7 +4346,7 @@ export class TrafficSimulation {
 
   /**
    * Independent invariant verification:
-   * - Exact conservation (spawned === active + arrived)
+   * - Exact conservation (spawned === active + arrived + abandoned)
    * - Zero red-light runs (no edge vehicle past stopLineS; every last-tick crossing green + legal lane)
    * - Zero 2D (longitudinal AND lateral band) overlaps across all vehicles & curb obstacles
    * - Zero simultaneous conflicting junction movements (head or trail)
@@ -4017,10 +4354,10 @@ export class TrafficSimulation {
   checkInvariants(): InvariantViolation[] {
     const violations: InvariantViolation[] = [];
 
-    if (this.totalSpawned !== this.vehicles.length + this.totalArrived) {
+    if (this.totalSpawned !== this.vehicles.length + this.totalArrived + this.totalAbandoned) {
       violations.push({
         kind: "conservation",
-        detail: `spawned(${this.totalSpawned}) !== active(${this.vehicles.length}) + arrived(${this.totalArrived})`,
+        detail: `spawned(${this.totalSpawned}) !== active(${this.vehicles.length}) + arrived(${this.totalArrived}) + abandoned(${this.totalAbandoned})`,
       });
     }
 
