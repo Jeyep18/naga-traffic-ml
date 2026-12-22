@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { NetworkFileSchema } from "@/data/schemas";
 import {
   buildBusCorridorOverlayGeometry,
+  buildClosedRoadsOverlayGeometry,
   buildMergedRoadsGeometry,
   buildOneWayArrowsGeometry,
   paintRoadCongestionColors,
@@ -64,6 +65,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     const frameState: LiveSimFrameRef = {
       interpolator: new TrafficSnapshotInterpolator(),
       signalLightByNodeId: new Map(),
+      disabledSignalNodeIds: new Set(),
       signalVersion: 0,
       curbObstacles: [],
       obstacleVersion: 0,
@@ -217,6 +219,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       activeCount: 800,
       totalSpawned: 820,
       totalArrived: 20,
+      totalAbandoned: 0,
       queuedDemand: 0,
       stoppedCount: 40,
       avgSpeedMps: 5,
@@ -448,5 +451,127 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       expect(colAttr.getX(r3.startVertex)).toBeGreaterThan(colAttr.getX(r0.startVertex) + 0.4);
     }
     roads.geometry.dispose();
+  });
+
+  it("supports M3 sandbox edits, undo/redo history, closed-road overlay geometry, and baseline comparison dispatch", () => {
+    const netPath = resolve(process.cwd(), "../../data/naga-centro-magsaysay/network.json");
+    const parsed = NetworkFileSchema.parse(JSON.parse(readFileSync(netPath, "utf8")));
+    const firstEdge = parsed.edges[0];
+    expect(firstEdge).toBeDefined();
+    const edgeId = firstEdge?.id ?? "";
+
+    // Closed-road barricade geometry emits upward-facing quads + end X stripes
+    const closedGeo = buildClosedRoadsOverlayGeometry(parsed.edges, [edgeId]);
+    const pos = closedGeo.getAttribute("position");
+    const norm = closedGeo.getAttribute("normal") as THREE.BufferAttribute;
+    expect(pos.count).toBeGreaterThanOrEqual(18);
+    for (let i = 0; i < norm.count; i++) {
+      expect(norm.getY(i)).toBeCloseTo(1, 5);
+    }
+    closedGeo.dispose();
+
+    // Store Undo / Redo & edit deduplication
+    const store = useAppStore.getState();
+    store.clearAllSandboxEdits();
+    store.toggleCloseEdge(edgeId);
+    expect(useAppStore.getState().sandboxEdits).toEqual([{ type: "close_edge", edgeId }]);
+    expect(useAppStore.getState().undoStack.length).toBeGreaterThanOrEqual(1);
+
+    store.setJeepneyStopPolicy("marked_stops_only");
+    expect(useAppStore.getState().sandboxEdits.length).toBe(2);
+    expect(useAppStore.getState().jeepneyStopPolicy).toBe("marked_stops_only");
+
+    store.setSignalPhaseGreen("n1", 0, 45, 30);
+    expect(useAppStore.getState().sandboxEdits.length).toBe(3);
+    // Returning signal to base default removes the override cleanly
+    store.setSignalPhaseGreen("n1", 0, 30, 30);
+    expect(useAppStore.getState().sandboxEdits.length).toBe(2);
+
+    store.undoSandboxEdit();
+    expect(useAppStore.getState().sandboxEdits.length).toBe(3);
+    store.redoSandboxEdit();
+    expect(useAppStore.getState().sandboxEdits.length).toBe(2);
+
+    // Worker comparison + runtime edit state dispatch updates store and disabledSignalNodeIds
+    const frameState: LiveSimFrameRef = {
+      interpolator: new TrafficSnapshotInterpolator(),
+      signalLightByNodeId: new Map(),
+      disabledSignalNodeIds: new Set(),
+      signalVersion: 0,
+      curbObstacles: [],
+      obstacleVersion: 0,
+      edgeCongestion: null,
+      congestionVersion: 0,
+    };
+
+    const metricsMsg: WorkerToMainMessage = {
+      type: "metrics",
+      runId: 7,
+      metrics: {
+        tick: 300,
+        simTimeSec: 30,
+        activeCount: 110,
+        totalSpawned: 120,
+        totalArrived: 10,
+        totalAbandoned: 0,
+        queuedDemand: 0,
+        stoppedCount: 15,
+        avgSpeedMps: 6.5,
+        avgTravelTimeSec: 24,
+        totalReroutes: 2,
+        stateHash: 0,
+        fleetCounts: { car: 30, motorcycle: 40, jeepney: 12, tricycle: 16, etrike: 10, bus: 2 },
+        parkedObstacleCount: 42,
+        loadingCount: 4,
+        filteringCount: 3,
+      },
+      closedEdgeIds: [edgeId],
+      disabledSignalNodeIds: ["n1"],
+      signalTimings: { n1: [45, 25] },
+      comparison: {
+        baselineReady: true,
+        editedMidRun: false,
+        baselineSample: {
+          tick: 300,
+          simTimeSec: 30,
+          avgTravelTimeSec: 28,
+          avgSpeedMps: 5.5,
+          stoppedCount: 22,
+          totalArrived: 8,
+          totalAbandoned: 0,
+          activeCount: 112,
+        },
+        series: [
+          {
+            simTimeSec: 15,
+            baselineSpeedKph: 18,
+            editedSpeedKph: 20,
+            baselineStopped: 18,
+            editedStopped: 12,
+          },
+          {
+            simTimeSec: 30,
+            baselineSpeedKph: 19.8,
+            editedSpeedKph: 23.4,
+            baselineStopped: 22,
+            editedStopped: 15,
+          },
+        ],
+      },
+    };
+    expect(applyWorkerMessage(metricsMsg, 7, frameState, 1, 5000)).toBe(true);
+    expect(frameState.disabledSignalNodeIds.has("n1")).toBe(true);
+    expect(useAppStore.getState().closedEdgeIds).toEqual([edgeId]);
+    expect(useAppStore.getState().baselineComparison?.baselineReady).toBe(true);
+    expect(useAppStore.getState().baselineComparison?.baselineSample?.stoppedCount).toBe(22);
+
+    // Resent identical runtime state keeps references, so the 3D scene never rebuilds geometry
+    const before = useAppStore.getState();
+    applyWorkerMessage(structuredClone(metricsMsg), 7, frameState, 1, 5250);
+    expect(useAppStore.getState().closedEdgeIds).toBe(before.closedEdgeIds);
+    expect(useAppStore.getState().signalTimings).toBe(before.signalTimings);
+
+    // Clean up store edits for subsequent tests
+    store.clearAllSandboxEdits();
   });
 });

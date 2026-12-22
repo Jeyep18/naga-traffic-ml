@@ -1,5 +1,7 @@
 import {
+  type JeepneyStopPolicy,
   type NagaStandbyStation,
+  type ScenarioEdit,
   type SignalRuntimeState,
   type SimMetrics,
   TIME_OF_DAY_PROFILES,
@@ -8,7 +10,7 @@ import {
 } from "@naga/sim-core";
 import { create } from "zustand";
 
-import type { SimSpeed } from "@/worker/simProtocol";
+import type { BaselineComparisonSnapshot, SimSpeed } from "@/worker/simProtocol";
 
 export type ThemeMode = "light" | "dark";
 export type QualityMode = "normal" | "low";
@@ -19,6 +21,8 @@ export const DEFAULT_SIM_SEED = 20260730;
 export const DEFAULT_TIME_OF_DAY: TimeOfDayId = "morning_rush";
 export const DEFAULT_SPAWN_RATE_PER_MIN =
   TIME_OF_DAY_PROFILES[DEFAULT_TIME_OF_DAY].defaultSpawnRatePerMin;
+
+const MAX_UNDO_HISTORY = 50;
 
 export interface LandmarkPreset {
   id: string;
@@ -92,6 +96,84 @@ export interface HeldMoveVector {
   right: -1 | 0 | 1;
 }
 
+/**
+ * Keeps the current reference when the worker resends identical state (4x per second), so the
+ * scene does not rebuild road geometry. Payloads are small lists of IDs and green times.
+ */
+function keepIfEqual<T>(current: T, next: T | undefined): T {
+  if (next === undefined || JSON.stringify(next) === JSON.stringify(current)) return current;
+  return next;
+}
+
+export interface SandboxRuntimePayload {
+  closedEdgeIds?: string[];
+  oneWayOverrideEdgeIds?: string[];
+  disabledSignalNodeIds?: string[];
+  signalTimings?: Record<string, number[]>;
+  comparison?: BaselineComparisonSnapshot | null;
+}
+
+function editTargetKey(edit: ScenarioEdit): string {
+  switch (edit.type) {
+    case "close_edge":
+      return `close_edge:${edit.edgeId}`;
+    case "set_oneway":
+      return `set_oneway:${edit.edgeId}`;
+    case "set_lanes":
+      return `set_lanes:${edit.edgeId}`;
+    case "set_signal_timing":
+      return `set_signal_timing:${edit.nodeId}:${edit.phaseIndex}`;
+    case "toggle_signal":
+      return `toggle_signal:${edit.nodeId}`;
+    case "set_jeepney_stops":
+      return "set_jeepney_stops";
+    case "set_curb_parking":
+      return "set_curb_parking";
+  }
+}
+
+export function mergeSandboxEdit(
+  current: readonly ScenarioEdit[],
+  nextEdit: ScenarioEdit,
+  dropIfMatches = false,
+): ScenarioEdit[] {
+  const key = editTargetKey(nextEdit);
+  const filtered = current.filter((item) => editTargetKey(item) !== key);
+  if (dropIfMatches) return filtered;
+  return [...filtered, nextEdit];
+}
+
+export function deriveCurbParkingFromEdits(edits: readonly ScenarioEdit[]): boolean {
+  let enabled = true;
+  for (let i = 0; i < edits.length; i++) {
+    const e = edits[i];
+    if (e?.type === "set_curb_parking") enabled = e.enabled;
+  }
+  return enabled;
+}
+
+export function deriveJeepneyStopPolicyFromEdits(
+  edits: readonly ScenarioEdit[],
+): JeepneyStopPolicy {
+  let policy: JeepneyStopPolicy = "anywhere";
+  for (let i = 0; i < edits.length; i++) {
+    const e = edits[i];
+    if (e?.type === "set_jeepney_stops") policy = e.policy;
+  }
+  return policy;
+}
+
+function pushUndoHistory(
+  stack: readonly ScenarioEdit[][],
+  snapshot: readonly ScenarioEdit[],
+): ScenarioEdit[][] {
+  const next = [...stack, [...snapshot]];
+  if (next.length > MAX_UNDO_HISTORY) {
+    next.shift();
+  }
+  return next;
+}
+
 interface AppState {
   theme: ThemeMode;
   quality: QualityMode;
@@ -121,6 +203,7 @@ interface AppState {
   spawnRatePerMin: number;
   timeOfDay: TimeOfDayId;
   enableCurbParking: boolean;
+  jeepneyStopPolicy: JeepneyStopPolicy;
   showStationMarkers: boolean;
   stations: readonly NagaStandbyStation[];
   selectedStationId: string | null;
@@ -129,6 +212,17 @@ interface AppState {
   followedVehicleId: number | null;
   followedVehicleInfo: VehicleInspectInfo | null;
   followedNotice: string | null;
+
+  // M3 Sandbox edit tools, Undo/Redo, Before/After comparison, & first-run tour
+  sandboxEdits: ScenarioEdit[];
+  undoStack: ScenarioEdit[][];
+  redoStack: ScenarioEdit[][];
+  closedEdgeIds: string[];
+  oneWayOverrideEdgeIds: string[];
+  disabledSignalNodeIds: string[];
+  signalTimings: Record<string, number[]>;
+  baselineComparison: BaselineComparisonSnapshot | null;
+  tourStep: number | null;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -175,6 +269,27 @@ interface AppState {
   setFollowedVehicleInfo: (info: VehicleInspectInfo | null) => void;
   handleFollowedVehicleArrived: (arrivedVehicleId: number) => void;
   dismissFollowedNotice: () => void;
+
+  // M3 Sandbox edit & tour actions
+  toggleCloseEdge: (edgeId: string) => void;
+  toggleOneWayEdge: (edgeId: string) => void;
+  setSignalPhaseGreen: (
+    nodeId: string,
+    phaseIndex: number,
+    greenSec: number,
+    defaultGreenSec: number,
+  ) => void;
+  toggleSignalEnabled: (nodeId: string) => void;
+  setJeepneyStopPolicy: (policy: JeepneyStopPolicy) => void;
+  removeSandboxEditAt: (index: number) => void;
+  undoSandboxEdit: () => void;
+  redoSandboxEdit: () => void;
+  clearAllSandboxEdits: () => void;
+  replayFromStart: () => void;
+  setSandboxRuntimeState: (payload: SandboxRuntimePayload) => void;
+  advanceTour: () => void;
+  dismissTour: () => void;
+  reopenTour: () => void;
 }
 
 function readStorage(key: string): string | null {
@@ -216,8 +331,24 @@ function detectInitialInspectorOpen(): boolean {
   return window.innerWidth >= 900;
 }
 
+function detectInitialTourStep(): number | null {
+  if (typeof window === "undefined") return null;
+  return readStorage("naga-tour-v1") === "dismissed" ? null : 0;
+}
+
 const DEFAULT_PRESET = DEFAULT_LANDMARK;
 const initialQuality = detectInitialQuality();
+
+function commitSandboxEdits(s: AppState, nextEdits: ScenarioEdit[]): Partial<AppState> {
+  return {
+    sandboxEdits: nextEdits,
+    undoStack: pushUndoHistory(s.undoStack, s.sandboxEdits),
+    redoStack: [],
+    enableCurbParking: deriveCurbParkingFromEdits(nextEdits),
+    jeepneyStopPolicy: deriveJeepneyStopPolicyFromEdits(nextEdits),
+    ...(nextEdits.length === 0 ? { baselineComparison: null } : {}),
+  };
+}
 
 export const useAppStore = create<AppState>((set) => ({
   theme: detectInitialTheme(),
@@ -247,6 +378,7 @@ export const useAppStore = create<AppState>((set) => ({
   spawnRatePerMin: DEFAULT_SPAWN_RATE_PER_MIN,
   timeOfDay: DEFAULT_TIME_OF_DAY,
   enableCurbParking: true,
+  jeepneyStopPolicy: "anywhere",
   showStationMarkers: true,
   stations: [],
   selectedStationId: null,
@@ -255,6 +387,16 @@ export const useAppStore = create<AppState>((set) => ({
   followedVehicleId: null,
   followedVehicleInfo: null,
   followedNotice: null,
+
+  sandboxEdits: [],
+  undoStack: [],
+  redoStack: [],
+  closedEdgeIds: [],
+  oneWayOverrideEdgeIds: [],
+  disabledSignalNodeIds: [],
+  signalTimings: {},
+  baselineComparison: null,
+  tourStep: detectInitialTourStep(),
 
   setTheme: (theme) => {
     writeStorage("naga-theme", theme);
@@ -326,7 +468,6 @@ export const useAppStore = create<AppState>((set) => ({
       selectedNodeId: nodeId,
       selectedEdgeId: null,
       selectedStationId: null,
-      // Always clear prior node's signal countdown so paused switches never inherit stale timing
       selectedSignalState: s.selectedNodeId === nodeId ? s.selectedSignalState : null,
       inspectorOpen: nodeId !== null ? true : s.inspectorOpen,
     })),
@@ -400,7 +541,16 @@ export const useAppStore = create<AppState>((set) => ({
           ? s.spawnRatePerMin
           : TIME_OF_DAY_PROFILES[timeOfDay].defaultSpawnRatePerMin,
     })),
-  setEnableCurbParking: (enabled) => set({ enableCurbParking: enabled }),
+  setEnableCurbParking: (enabled) =>
+    set((s) => {
+      if (s.enableCurbParking === enabled) return s;
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "set_curb_parking", enabled },
+        enabled,
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
   setShowStationMarkers: (show) => set({ showStationMarkers: show }),
   setStations: (stations) => set({ stations }),
   startBenchmark: (rate) =>
@@ -420,6 +570,7 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => ({
       simResetNonce: s.simResetNonce + 1,
       simMetrics: null,
+      baselineComparison: null,
       workerError: null,
       followedVehicleId: null,
       followedVehicleInfo: null,
@@ -432,7 +583,6 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => ({
       cameraMode: "follow",
       followedVehicleId: vehicleId,
-      // Clear previous vehicle's details immediately so stale info never flashes on newly picked vehicle
       followedVehicleInfo: s.followedVehicleId === vehicleId ? s.followedVehicleInfo : null,
       followedNotice: null,
       selectedEdgeId: null,
@@ -455,11 +605,145 @@ export const useAppStore = create<AppState>((set) => ({
       if (s.followedVehicleId !== arrivedVehicleId) return s;
       const label = s.followedVehicleInfo?.typeLabel ?? "Vehicle";
       return {
-        followedNotice: `${label} #${arrivedVehicleId} arrived at its destination.`,
+        followedNotice: `${label} #${arrivedVehicleId} ended its trip.`,
         followedVehicleId: null,
         followedVehicleInfo: null,
         cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
       };
     }),
   dismissFollowedNotice: () => set({ followedNotice: null }),
+
+  // M3 Sandbox edit actions
+  toggleCloseEdge: (edgeId) =>
+    set((s) => {
+      const alreadyClosed = s.sandboxEdits.some(
+        (e) => e.type === "close_edge" && e.edgeId === edgeId,
+      );
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "close_edge", edgeId },
+        alreadyClosed,
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  toggleOneWayEdge: (edgeId) =>
+    set((s) => {
+      const alreadyOneWay = s.sandboxEdits.some(
+        (e) => e.type === "set_oneway" && e.edgeId === edgeId && e.oneway,
+      );
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "set_oneway", edgeId, oneway: !alreadyOneWay },
+        alreadyOneWay,
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  setSignalPhaseGreen: (nodeId, phaseIndex, greenSec, defaultGreenSec) =>
+    set((s) => {
+      const clamped = Math.max(5, Math.min(120, Math.round(greenSec)));
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "set_signal_timing", nodeId, phaseIndex, greenSec: clamped },
+        clamped === Math.round(defaultGreenSec),
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  toggleSignalEnabled: (nodeId) =>
+    set((s) => {
+      const alreadyDisabled = s.sandboxEdits.some(
+        (e) => e.type === "toggle_signal" && e.nodeId === nodeId && !e.enabled,
+      );
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "toggle_signal", nodeId, enabled: alreadyDisabled },
+        alreadyDisabled,
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  setJeepneyStopPolicy: (policy) =>
+    set((s) => {
+      if (s.jeepneyStopPolicy === policy) return s;
+      const nextEdits = mergeSandboxEdit(
+        s.sandboxEdits,
+        { type: "set_jeepney_stops", policy },
+        policy === "anywhere",
+      );
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  removeSandboxEditAt: (index) =>
+    set((s) => {
+      if (index < 0 || index >= s.sandboxEdits.length) return s;
+      const nextEdits = s.sandboxEdits.filter((_, idx) => idx !== index);
+      return commitSandboxEdits(s, nextEdits);
+    }),
+  undoSandboxEdit: () =>
+    set((s) => {
+      if (s.undoStack.length === 0) return s;
+      const prev = s.undoStack[s.undoStack.length - 1] ?? [];
+      const nextUndo = s.undoStack.slice(0, -1);
+      const nextRedo = pushUndoHistory(s.redoStack, s.sandboxEdits);
+      return {
+        sandboxEdits: prev,
+        undoStack: nextUndo,
+        redoStack: nextRedo,
+        enableCurbParking: deriveCurbParkingFromEdits(prev),
+        jeepneyStopPolicy: deriveJeepneyStopPolicyFromEdits(prev),
+        ...(prev.length === 0 ? { baselineComparison: null } : {}),
+      };
+    }),
+  redoSandboxEdit: () =>
+    set((s) => {
+      if (s.redoStack.length === 0) return s;
+      const next = s.redoStack[s.redoStack.length - 1] ?? [];
+      const nextRedo = s.redoStack.slice(0, -1);
+      const nextUndo = pushUndoHistory(s.undoStack, s.sandboxEdits);
+      return {
+        sandboxEdits: next,
+        undoStack: nextUndo,
+        redoStack: nextRedo,
+        enableCurbParking: deriveCurbParkingFromEdits(next),
+        jeepneyStopPolicy: deriveJeepneyStopPolicyFromEdits(next),
+        ...(next.length === 0 ? { baselineComparison: null } : {}),
+      };
+    }),
+  clearAllSandboxEdits: () =>
+    set((s) => {
+      if (s.sandboxEdits.length === 0) return s;
+      return commitSandboxEdits(s, []);
+    }),
+  replayFromStart: () =>
+    set((s) => ({
+      simResetNonce: s.simResetNonce + 1,
+      simRunning: true,
+      simMetrics: null,
+      baselineComparison: null,
+      workerError: null,
+      followedVehicleId: null,
+      followedVehicleInfo: null,
+      followedNotice: null,
+      cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
+    })),
+  setSandboxRuntimeState: (payload) =>
+    set((s) => ({
+      closedEdgeIds: keepIfEqual(s.closedEdgeIds, payload.closedEdgeIds),
+      oneWayOverrideEdgeIds: keepIfEqual(s.oneWayOverrideEdgeIds, payload.oneWayOverrideEdgeIds),
+      disabledSignalNodeIds: keepIfEqual(s.disabledSignalNodeIds, payload.disabledSignalNodeIds),
+      signalTimings: keepIfEqual(s.signalTimings, payload.signalTimings),
+      baselineComparison:
+        payload.comparison !== undefined ? payload.comparison : s.baselineComparison,
+    })),
+  advanceTour: () =>
+    set((s) => {
+      if (s.tourStep === null) return s;
+      if (s.tourStep >= 2) {
+        writeStorage("naga-tour-v1", "dismissed");
+        return { tourStep: null };
+      }
+      return { tourStep: s.tourStep + 1 };
+    }),
+  dismissTour: () => {
+    writeStorage("naga-tour-v1", "dismissed");
+    set({ tourStep: null });
+  },
+  reopenTour: () => set({ tourStep: 0 }),
 }));

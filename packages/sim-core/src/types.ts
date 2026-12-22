@@ -238,6 +238,7 @@ export const VEHICLE_PROFILES: Readonly<Record<VehicleTypeCode, VehicleProfile>>
 };
 
 export type TimeOfDayId = "morning_rush" | "midday" | "evening_rush" | "late_night";
+export type JeepneyStopPolicy = "anywhere" | "marked_stops_only";
 
 export interface FleetMixWeights {
   readonly car: number;
@@ -326,6 +327,8 @@ export interface SimMetrics {
   readonly activeCount: number;
   readonly totalSpawned: number;
   readonly totalArrived: number;
+  /** Trips ended short of their destination because closures left no route (not in `totalArrived`). */
+  readonly totalAbandoned: number;
   readonly queuedDemand: number;
   readonly stoppedCount: number;
   readonly avgSpeedMps: number;
@@ -370,4 +373,5 @@ export interface SimOptions {
   readonly fleetMix?: Partial<FleetMixWeights>;
   readonly enableCurbParking?: boolean;
   readonly enableLocalBehaviors?: boolean;
+  readonly jeepneyStopPolicy?: JeepneyStopPolicy;
 }

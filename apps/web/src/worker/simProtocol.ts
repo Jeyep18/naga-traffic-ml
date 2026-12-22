@@ -1,6 +1,7 @@
 import type {
   CurbObstacleSnapshot,
   NagaStandbyStation,
+  ScenarioEdit,
   SignalRuntimeState,
   SimMetrics,
   SimNetwork,
@@ -9,6 +10,32 @@ import type {
 } from "@naga/sim-core";
 
 export type SimSpeed = 0.5 | 1 | 2 | 4 | 8;
+
+export interface BaselineComparisonSample {
+  readonly tick: number;
+  readonly simTimeSec: number;
+  readonly avgTravelTimeSec: number;
+  readonly avgSpeedMps: number;
+  readonly stoppedCount: number;
+  readonly totalArrived: number;
+  readonly totalAbandoned: number;
+  readonly activeCount: number;
+}
+
+export interface ComparisonSeriesPoint {
+  readonly simTimeSec: number;
+  readonly baselineSpeedKph: number;
+  readonly editedSpeedKph: number;
+  readonly baselineStopped: number;
+  readonly editedStopped: number;
+}
+
+export interface BaselineComparisonSnapshot {
+  readonly baselineReady: boolean;
+  readonly baselineSample: BaselineComparisonSample | null;
+  readonly series: readonly ComparisonSeriesPoint[];
+  readonly editedMidRun: boolean;
+}
 
 export type MainToWorkerMessage =
   | {
@@ -20,6 +47,7 @@ export type MainToWorkerMessage =
       spawnRatePerMin: number;
       timeOfDay: TimeOfDayId;
       enableCurbParking: boolean;
+      edits: ScenarioEdit[];
       running: boolean;
       speed: SimSpeed;
       warmupTicks: number;
@@ -29,7 +57,7 @@ export type MainToWorkerMessage =
   | { type: "set_max_vehicles"; maxVehicles: number }
   | { type: "set_spawn_rate"; spawnRatePerMin: number }
   | { type: "set_time_of_day"; timeOfDay: TimeOfDayId }
-  | { type: "set_curb_parking"; enabled: boolean }
+  | { type: "apply_edits"; edits: ScenarioEdit[] }
   | {
       type: "reset";
       runId: number;
@@ -38,6 +66,7 @@ export type MainToWorkerMessage =
       spawnRatePerMin: number;
       timeOfDay: TimeOfDayId;
       enableCurbParking: boolean;
+      edits: ScenarioEdit[];
       running: boolean;
     }
   | { type: "follow_vehicle"; vehicleId: number | null };
@@ -62,6 +91,11 @@ export type WorkerToMainMessage =
       runId: number;
       metrics: SimMetrics;
       edgeCongestion?: Uint8Array;
+      comparison?: BaselineComparisonSnapshot | null;
+      closedEdgeIds?: string[];
+      oneWayOverrideEdgeIds?: string[];
+      disabledSignalNodeIds?: string[];
+      signalTimings?: Record<string, number[]>;
     }
   | {
       type: "error";

@@ -9,7 +9,7 @@ export interface RoutableEdge {
   readonly fromNodeIdx: number;
   readonly toNodeIdx: number;
   readonly baseTravelTimeSec: number;
-  readonly closed: boolean;
+  closed: boolean;
 }
 
 /** Deterministic integer hash mixing (seed, vehicleId, edgeIdx) into a slight jitter [0.94, 1.06]. */

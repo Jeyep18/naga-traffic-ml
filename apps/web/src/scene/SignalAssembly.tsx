@@ -292,6 +292,7 @@ const LENS_COLORS = {
   greenP1On: new THREE.Color("#10b981"),
   greenP2On: new THREE.Color("#06b6d4"),
   greenOff: new THREE.Color("#132922"),
+  disabledCrown: new THREE.Color("#64748b"),
 } as const;
 
 export interface SignalAssemblyProps {
@@ -436,13 +437,20 @@ export function SignalAssembly({
     const crown = crownRef.current;
     if (!red || !yel || !grn || !crown || placements.length === 0) return;
 
-    const { signalVersion, signalLightByNodeId } = simFrameRef.current;
+    const { signalVersion, signalLightByNodeId, disabledSignalNodeIds } = simFrameRef.current;
     if (signalVersion === lastSignalVersionRef.current) return;
     lastSignalVersionRef.current = signalVersion;
 
     for (let i = 0; i < placements.length; i++) {
       const p = placements[i];
       if (!p) continue;
+      if (disabledSignalNodeIds.has(p.node.id)) {
+        red.setColorAt(i, LENS_COLORS.redOff);
+        yel.setColorAt(i, LENS_COLORS.yellowOff);
+        grn.setColorAt(i, LENS_COLORS.greenOff);
+        crown.setColorAt(i, LENS_COLORS.disabledCrown);
+        continue;
+      }
       const st = signalLightByNodeId.get(p.node.id);
       const isGreen = st?.light === "green";
       const isYellow = st?.light === "yellow";

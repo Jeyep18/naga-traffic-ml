@@ -1,6 +1,20 @@
-import { type SimNetwork, TrafficSimulation, VEHICLE_BUFFER_STRIDE } from "@naga/sim-core";
+import {
+  type ScenarioEdit,
+  type SimMetrics,
+  type SimNetwork,
+  type TimeOfDayId,
+  TrafficSimulation,
+  VEHICLE_BUFFER_STRIDE,
+} from "@naga/sim-core";
 
-import type { MainToWorkerMessage, SimSpeed, WorkerToMainMessage } from "./simProtocol";
+import type {
+  BaselineComparisonSample,
+  BaselineComparisonSnapshot,
+  ComparisonSeriesPoint,
+  MainToWorkerMessage,
+  SimSpeed,
+  WorkerToMainMessage,
+} from "./simProtocol";
 
 interface WorkerScope {
   postMessage: (msg: WorkerToMainMessage, transfer?: Transferable[]) => void;
@@ -12,6 +26,20 @@ const workerSelf = globalThis as unknown as WorkerScope;
 const TICK_INTERVAL_MS = 20;
 const METRICS_INTERVAL_MS = 250;
 const MAX_STEPS_PER_CYCLE = 10;
+const BASELINE_SAMPLE_INTERVAL_TICKS = 25; // 2.5 s sim time
+const BASELINE_CACHE_MAX_TICKS = 12000; // Keep full replay cache for first 20 min; slide cleanly beyond that
+const BASELINE_STEPS_PER_CYCLE = 14;
+const BASELINE_BUDGET_MS = 8; // Wall-clock cap so catch-up never overruns a cycle on slow phones
+const SERIES_INTERVAL_TICKS = 50; // 5.0 s chart buckets
+const MAX_SERIES_POINTS = 36;
+
+interface BaseRunConfig {
+  seed: number;
+  maxVehicles: number;
+  spawnRatePerMin: number;
+  timeOfDay: TimeOfDayId;
+  baseCurbParking: boolean;
+}
 
 let cachedNetwork: SimNetwork | null = null;
 let sim: TrafficSimulation | null = null;
@@ -25,6 +53,171 @@ let lastObstacleVersion = -1;
 let followedVehicleId: number | null = null;
 let wasFollowingActive = false;
 let timerId: ReturnType<typeof setInterval> | null = null;
+
+// M3 Sandbox edit state + cached background Twin Baseline (Option A)
+let activeEdits: ScenarioEdit[] = [];
+let editedMidRun = false;
+let baseConfig: BaseRunConfig | null = null;
+let baselineCacheKey = "";
+let baselineSim: TrafficSimulation | null = null;
+let baselineCurrentTick = 0;
+let baselineSamples = new Map<number, BaselineComparisonSample>();
+let comparisonSeries: ComparisonSeriesPoint[] = [];
+let lastSeriesBucketTick = -1;
+
+function makeBaselineKey(cfg: BaseRunConfig): string {
+  return `${cfg.seed}:${cfg.timeOfDay}:${cfg.maxVehicles}:${cfg.spawnRatePerMin}:${cfg.baseCurbParking ? 1 : 0}`;
+}
+
+function captureBaselineSample(targetSim: TrafficSimulation): BaselineComparisonSample {
+  const m = targetSim.getMetrics(false);
+  return {
+    tick: m.tick,
+    simTimeSec: m.simTimeSec,
+    avgTravelTimeSec: m.avgTravelTimeSec,
+    avgSpeedMps: m.avgSpeedMps,
+    stoppedCount: m.stoppedCount,
+    totalArrived: m.totalArrived,
+    totalAbandoned: m.totalAbandoned,
+    activeCount: m.activeCount,
+  };
+}
+
+function invalidateBaselineCache(): void {
+  baselineSim = null;
+  baselineCacheKey = "";
+  baselineCurrentTick = 0;
+  baselineSamples = new Map();
+  comparisonSeries = [];
+  lastSeriesBucketTick = -1;
+}
+
+/** The live run keeps its history under the old settings, so it no longer matches a fresh baseline. */
+function handleBaseConfigChange(patch: Partial<BaseRunConfig>): void {
+  if (!baseConfig) return;
+  baseConfig = { ...baseConfig, ...patch };
+  invalidateBaselineCache();
+  if (sim && activeEdits.length > 0 && sim.getMetrics(false).tick > 0) editedMidRun = true;
+}
+
+function ensureBaselineSim(): void {
+  if (!cachedNetwork || !baseConfig || activeEdits.length === 0) return;
+  const desiredKey = makeBaselineKey(baseConfig);
+  if (baselineSim && baselineCacheKey === desiredKey) return;
+
+  baselineCacheKey = desiredKey;
+  baselineSamples = new Map();
+  comparisonSeries = [];
+  lastSeriesBucketTick = -1;
+  baselineCurrentTick = 0;
+  baselineSim = new TrafficSimulation(cachedNetwork, {
+    seed: baseConfig.seed,
+    maxVehicles: baseConfig.maxVehicles,
+    spawnRatePerMin: baseConfig.spawnRatePerMin,
+    timeOfDay: baseConfig.timeOfDay,
+    enableCurbParking: baseConfig.baseCurbParking,
+  });
+  baselineSamples.set(0, captureBaselineSample(baselineSim));
+}
+
+/**
+ * Advances the lazy cached unedited baseline twin in small non-blocking chunks
+ * only while the user has active sandbox edits. Never freezes behind `currentSimTick`
+ * so Before vs After comparisons stay apples-to-apples at any simulation duration.
+ */
+function advanceBaselineChunk(currentSimTick: number): boolean {
+  if (activeEdits.length === 0 || !cachedNetwork || !baseConfig) return false;
+  ensureBaselineSim();
+  if (!baselineSim) return false;
+
+  const targetTick =
+    Math.ceil(
+      Math.max(BASELINE_SAMPLE_INTERVAL_TICKS, currentSimTick) / BASELINE_SAMPLE_INTERVAL_TICKS,
+    ) * BASELINE_SAMPLE_INTERVAL_TICKS;
+  if (baselineCurrentTick >= targetTick) return false;
+
+  let stepped = 0;
+  const startMs = performance.now();
+  while (
+    baselineCurrentTick < targetTick &&
+    stepped < BASELINE_STEPS_PER_CYCLE &&
+    performance.now() - startMs < BASELINE_BUDGET_MS
+  ) {
+    baselineSim.step();
+    baselineCurrentTick += 1;
+    stepped += 1;
+    if (baselineCurrentTick % BASELINE_SAMPLE_INTERVAL_TICKS === 0) {
+      baselineSamples.set(baselineCurrentTick, captureBaselineSample(baselineSim));
+      // Keep the full 0..20 min replay cache intact, and evict only mid-tail entries past 20 min
+      if (baselineCurrentTick > BASELINE_CACHE_MAX_TICKS) {
+        const pruneTick = baselineCurrentTick - BASELINE_SAMPLE_INTERVAL_TICKS * 8;
+        if (pruneTick > BASELINE_CACHE_MAX_TICKS) {
+          baselineSamples.delete(pruneTick);
+        }
+      }
+    }
+  }
+  return stepped > 0;
+}
+
+function buildComparisonSnapshot(metrics: SimMetrics): BaselineComparisonSnapshot | null {
+  if (activeEdits.length === 0) return null;
+
+  // Require at least one full 2.5 s bucket so tick-0 (0 vehicles, 0 km/h) never skews deltas or chart left edge
+  if (metrics.tick < BASELINE_SAMPLE_INTERVAL_TICKS) {
+    return {
+      baselineReady: false,
+      baselineSample: null,
+      series: [...comparisonSeries],
+      editedMidRun,
+    };
+  }
+
+  const bucketTick =
+    Math.floor(metrics.tick / BASELINE_SAMPLE_INTERVAL_TICKS) * BASELINE_SAMPLE_INTERVAL_TICKS;
+  const sample = baselineSamples.get(bucketTick) ?? null;
+
+  const seriesBucket = Math.floor(metrics.tick / SERIES_INTERVAL_TICKS) * SERIES_INTERVAL_TICKS;
+  if (sample && seriesBucket >= SERIES_INTERVAL_TICKS && seriesBucket > lastSeriesBucketTick) {
+    lastSeriesBucketTick = seriesBucket;
+    comparisonSeries.push({
+      simTimeSec: metrics.simTimeSec,
+      baselineSpeedKph: Math.round(sample.avgSpeedMps * 3.6 * 10) / 10,
+      editedSpeedKph: Math.round(metrics.avgSpeedMps * 3.6 * 10) / 10,
+      baselineStopped: sample.stoppedCount,
+      editedStopped: metrics.stoppedCount,
+    });
+    if (comparisonSeries.length > MAX_SERIES_POINTS) {
+      comparisonSeries.shift();
+    }
+  }
+
+  return {
+    baselineReady: sample !== null,
+    baselineSample: sample,
+    series: [...comparisonSeries],
+    editedMidRun,
+  };
+}
+
+function emitMetricsOnly(metrics: SimMetrics): void {
+  if (!sim) return;
+  const edgeCongestion = sim.computeEdgeCongestion();
+  workerSelf.postMessage(
+    {
+      type: "metrics",
+      runId: currentRunId,
+      metrics,
+      edgeCongestion,
+      comparison: buildComparisonSnapshot(metrics),
+      closedEdgeIds: sim.getClosedEdgeIds(),
+      oneWayOverrideEdgeIds: sim.getOneWayOverrideEdgeIds(),
+      disabledSignalNodeIds: sim.getDisabledSignalNodeIds(),
+      signalTimings: sim.getSignalTimingsMap(),
+    },
+    [edgeCongestion.buffer],
+  );
+}
 
 function emitSnapshot(
   forceMetrics: boolean,
@@ -77,16 +270,27 @@ function emitSnapshot(
   const now = Date.now();
   if (forceMetrics || now - lastMetricsMs >= METRICS_INTERVAL_MS) {
     lastMetricsMs = now;
-    const edgeCongestion = sim.computeEdgeCongestion();
-    workerSelf.postMessage({ type: "metrics", runId: currentRunId, metrics, edgeCongestion }, [
-      edgeCongestion.buffer,
-    ]);
+    emitMetricsOnly(metrics);
   }
 }
 
 function stepLoop(): void {
-  if (!sim || !running) {
+  if (!sim) {
     lastWallMs = Date.now();
+    return;
+  }
+
+  if (!running) {
+    lastWallMs = Date.now();
+    // Even while paused, let the cached baseline twin finish catching up if user applied an edit
+    if (activeEdits.length > 0) {
+      const m = sim.getMetrics(false);
+      const advanced = advanceBaselineChunk(m.tick);
+      if (advanced && Date.now() - lastMetricsMs >= METRICS_INTERVAL_MS) {
+        lastMetricsMs = Date.now();
+        emitMetricsOnly(m);
+      }
+    }
     return;
   }
 
@@ -104,6 +308,10 @@ function stepLoop(): void {
 
   if (accumSimSec > sim.dtSec * MAX_STEPS_PER_CYCLE) {
     accumSimSec = 0;
+  }
+
+  if (activeEdits.length > 0) {
+    advanceBaselineChunk(sim.getMetrics(false).tick);
   }
 
   if (steps > 0) {
@@ -132,13 +340,30 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
       case "init": {
         cachedNetwork = msg.network;
         currentRunId = msg.runId;
+        baseConfig = {
+          seed: msg.seed,
+          maxVehicles: msg.maxVehicles,
+          spawnRatePerMin: msg.spawnRatePerMin,
+          timeOfDay: msg.timeOfDay,
+          baseCurbParking: true,
+        };
+        activeEdits = msg.edits;
+        editedMidRun = false;
+        invalidateBaselineCache();
+
         sim = new TrafficSimulation(msg.network, {
           seed: msg.seed,
           maxVehicles: msg.maxVehicles,
           spawnRatePerMin: msg.spawnRatePerMin,
           timeOfDay: msg.timeOfDay,
-          enableCurbParking: msg.enableCurbParking,
+          enableCurbParking: true,
         });
+        if (activeEdits.length > 0) {
+          sim.applyEdits(activeEdits);
+        } else if (!msg.enableCurbParking) {
+          sim.setCurbParkingEnabled(false);
+        }
+
         simSpeed = msg.speed;
         running = msg.running;
         accumSimSec = 0;
@@ -170,32 +395,81 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
       }
       case "set_max_vehicles": {
         sim?.setMaxVehicles(msg.maxVehicles);
+        if (baseConfig && baseConfig.maxVehicles !== msg.maxVehicles) {
+          handleBaseConfigChange({ maxVehicles: msg.maxVehicles });
+        }
         break;
       }
       case "set_spawn_rate": {
         sim?.setSpawnRatePerMin(msg.spawnRatePerMin);
+        if (baseConfig && baseConfig.spawnRatePerMin !== msg.spawnRatePerMin) {
+          handleBaseConfigChange({ spawnRatePerMin: msg.spawnRatePerMin });
+        }
         break;
       }
       case "set_time_of_day": {
         sim?.setTimeOfDay(msg.timeOfDay);
+        if (baseConfig && baseConfig.timeOfDay !== msg.timeOfDay) {
+          handleBaseConfigChange({ timeOfDay: msg.timeOfDay });
+        }
         emitSnapshot(true, false, false);
         break;
       }
-      case "set_curb_parking": {
-        sim?.setCurbParkingEnabled(msg.enabled);
-        emitSnapshot(true, true, false);
+      case "apply_edits": {
+        activeEdits = msg.edits;
+        if (sim) {
+          const curTick = sim.getMetrics(false).tick;
+          if (activeEdits.length === 0) {
+            editedMidRun = false;
+            comparisonSeries = [];
+            lastSeriesBucketTick = -1;
+          } else {
+            if (curTick > 0) editedMidRun = true;
+            ensureBaselineSim();
+            advanceBaselineChunk(curTick);
+          }
+          sim.applyEdits(activeEdits);
+          emitSnapshot(true, true, false);
+        }
         break;
       }
       case "reset": {
         if (!cachedNetwork) return;
         currentRunId = msg.runId;
+        const nextBaseConfig: BaseRunConfig = {
+          seed: msg.seed,
+          maxVehicles: msg.maxVehicles,
+          spawnRatePerMin: msg.spawnRatePerMin,
+          timeOfDay: msg.timeOfDay,
+          baseCurbParking: true,
+        };
+        const nextKey = makeBaselineKey(nextBaseConfig);
+        baseConfig = nextBaseConfig;
+        // Past the full-cache window old samples were pruned, so a replay needs a fresh twin
+        if (nextKey !== baselineCacheKey || baselineCurrentTick > BASELINE_CACHE_MAX_TICKS) {
+          invalidateBaselineCache();
+        } else {
+          // Reuse cached baseline samples across Replay from 00:00!
+          comparisonSeries = [];
+          lastSeriesBucketTick = -1;
+        }
+        activeEdits = msg.edits;
+        editedMidRun = false;
+
         sim = new TrafficSimulation(cachedNetwork, {
           seed: msg.seed,
           maxVehicles: msg.maxVehicles,
           spawnRatePerMin: msg.spawnRatePerMin,
           timeOfDay: msg.timeOfDay,
-          enableCurbParking: msg.enableCurbParking,
+          enableCurbParking: true,
         });
+        if (activeEdits.length > 0) {
+          sim.applyEdits(activeEdits);
+          ensureBaselineSim();
+        } else if (!msg.enableCurbParking) {
+          sim.setCurbParkingEnabled(false);
+        }
+
         running = msg.running;
         accumSimSec = 0;
         followedVehicleId = null;

@@ -6,6 +6,7 @@ import * as THREE from "three";
 import type { DistrictBundle, EdgeData } from "@/data/schemas";
 import {
   buildBusCorridorOverlayGeometry,
+  buildClosedRoadsOverlayGeometry,
   buildMergedBuildingsGeometry,
   buildMergedContextRoadsGeometry,
   buildMergedRoadsGeometry,
@@ -167,6 +168,10 @@ function SceneContent({
   const showCongestionOverlay = useAppStore((s) => s.showCongestionOverlay);
   const showStationMarkers = useAppStore((s) => s.showStationMarkers);
   const stations = useAppStore((s) => s.stations);
+  const closedEdgeIds = useAppStore((s) => s.closedEdgeIds);
+  const oneWayOverrideEdgeIds = useAppStore((s) => s.oneWayOverrideEdgeIds);
+  const undoSandboxEdit = useAppStore((s) => s.undoSandboxEdit);
+  const redoSandboxEdit = useAppStore((s) => s.redoSandboxEdit);
   const selectedEdgeId = useAppStore((s) => s.selectedEdgeId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const selectedStationId = useAppStore((s) => s.selectedStationId);
@@ -194,9 +199,36 @@ function SceneContent({
   const { network, buildings, water } = bundle;
   const minBuildingArea = quality === "low" ? 60 : 0;
 
+  const effectiveRuleEdges = useMemo(() => {
+    if (closedEdgeIds.length === 0 && oneWayOverrideEdgeIds.length === 0) return network.edges;
+    const closedSet = new Set(closedEdgeIds);
+    const oneWaySet = new Set(oneWayOverrideEdgeIds);
+    const out: EdgeData[] = [];
+    for (let i = 0; i < network.edges.length; i++) {
+      const e = network.edges[i];
+      if (!e || closedSet.has(e.id)) continue;
+      if (oneWaySet.has(e.id) && !e.oneway) {
+        out.push({ ...e, oneway: true });
+      } else {
+        out.push(e);
+      }
+    }
+    return out;
+  }, [network.edges, closedEdgeIds, oneWayOverrideEdgeIds]);
+
   const roadsBuild = useMemo(() => buildMergedRoadsGeometry(network.edges), [network.edges]);
   const markingsGeo = useMemo(() => buildRoadMarkingsGeometry(network.edges), [network.edges]);
-  const oneWayArrowsGeo = useMemo(() => buildOneWayArrowsGeometry(network.edges), [network.edges]);
+  const oneWayArrowsGeo = useMemo(
+    () => buildOneWayArrowsGeometry(effectiveRuleEdges),
+    [effectiveRuleEdges],
+  );
+  const closedRoadsGeo = useMemo(
+    () =>
+      closedEdgeIds.length > 0
+        ? buildClosedRoadsOverlayGeometry(network.edges, closedEdgeIds)
+        : null,
+    [network.edges, closedEdgeIds],
+  );
   const busCorridorGeo = useMemo(
     () => buildBusCorridorOverlayGeometry(network.edges),
     [network.edges],
@@ -264,6 +296,7 @@ function SceneContent({
   useEffect(() => () => roadsBuild.geometry.dispose(), [roadsBuild.geometry]);
   useEffect(() => () => markingsGeo.dispose(), [markingsGeo]);
   useEffect(() => () => oneWayArrowsGeo.dispose(), [oneWayArrowsGeo]);
+  useEffect(() => () => closedRoadsGeo?.dispose(), [closedRoadsGeo]);
   useEffect(() => () => busCorridorGeo.dispose(), [busCorridorGeo]);
   useEffect(() => () => contextGeo.dispose(), [contextGeo]);
   useEffect(() => () => waterGeo.dispose(), [waterGeo]);
@@ -358,6 +391,17 @@ function SceneContent({
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.code === "KeyZ") {
+          e.preventDefault();
+          if (e.shiftKey) redoSandboxEdit();
+          else undoSandboxEdit();
+        } else if (e.code === "KeyY") {
+          e.preventDefault();
+          redoSandboxEdit();
+        }
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === "Space") {
@@ -404,7 +448,14 @@ function SceneContent({
       window.removeEventListener("blur", clearKeys);
       document.removeEventListener("visibilitychange", clearKeys);
     };
-  }, [resetCamera, setCameraMode, toggleSimRunning, stopFollowing]);
+  }, [
+    resetCamera,
+    setCameraMode,
+    toggleSimRunning,
+    stopFollowing,
+    undoSandboxEdit,
+    redoSandboxEdit,
+  ]);
 
   useFrame((_, delta) => {
     // Refresh live road congestion vertex colors whenever the worker publishes a new 4 Hz snapshot
@@ -620,8 +671,19 @@ function SceneContent({
           <mesh geometry={oneWayArrowsGeo} raycast={NO_RAYCAST}>
             <meshBasicMaterial color={theme === "light" ? "#e0f2fe" : "#38bdf8"} />
           </mesh>
-          <RoadRulesLayer nodes={network.nodes} edges={network.edges} />
+          <RoadRulesLayer nodes={network.nodes} edges={effectiveRuleEdges} />
         </>
+      )}
+
+      {/* M3 Sandbox closed-road crimson barricade ribbons */}
+      {closedRoadsGeo && (
+        <mesh geometry={closedRoadsGeo} raycast={NO_RAYCAST}>
+          <meshBasicMaterial
+            color={theme === "light" ? "#be123c" : "#fb7185"}
+            transparent
+            opacity={0.78}
+          />
+        </mesh>
       )}
 
       {/* Optional arterial Bus Corridor route overlay */}

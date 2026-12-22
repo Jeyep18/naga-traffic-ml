@@ -540,6 +540,96 @@ export function buildBusCorridorOverlayGeometry(
 }
 
 /**
+ * Builds a single-draw-call crimson closure overlay + end barricade stripes over every
+ * closed directed edge (explicit `close_edge` edits AND the closed reverse side of `set_oneway` edits).
+ */
+export function buildClosedRoadsOverlayGeometry(
+  edges: readonly EdgeData[],
+  closedEdgeIds: readonly string[],
+  elevation = 0.25,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  if (closedEdgeIds.length === 0) {
+    const empty = new THREE.BufferGeometry();
+    empty.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
+    empty.setAttribute("normal", new THREE.Float32BufferAttribute([], 3));
+    return empty;
+  }
+
+  const closedSet = new Set(closedEdgeIds);
+  const pose = { x: 0, y: 0, ux: 1, uy: 0 };
+
+  for (const edge of edges) {
+    if (!closedSet.has(edge.id)) continue;
+    const halfWidth = Math.max(0.8, edge.lanes * edge.laneWidthM * 0.5 - 0.12);
+    const rightShift = edge.oneway ? 0 : edge.lanes * edge.laneWidthM * 0.5;
+    const pts = edge.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (!a || !b) continue;
+      appendRibbonQuad(
+        positions,
+        normals,
+        a[0],
+        a[1],
+        b[0],
+        b[1],
+        halfWidth,
+        rightShift,
+        elevation,
+      );
+    }
+
+    // Crisp cross-barricade X markers near start and stop-line ends of the closed carriageway
+    const barSpots =
+      edge.lengthM >= 22
+        ? [
+            Math.max(2, edge.startOffsetM + 2.5),
+            Math.max(3, edge.lengthM - edge.stopLineOffsetM - 2.5),
+          ]
+        : [edge.lengthM * 0.5];
+    const barHalf = Math.min(halfWidth * 0.9, 2.2);
+    for (let bi = 0; bi < barSpots.length; bi++) {
+      const s = barSpots[bi];
+      if (s === undefined) continue;
+      samplePolylinePose(edge.points, edge.segLengths, edge.segUnits, s, rightShift, pose);
+      const rx = pose.uy;
+      const ry = -pose.ux;
+      appendRibbonQuad(
+        positions,
+        normals,
+        pose.x - pose.ux * barHalf - rx * barHalf,
+        pose.y - pose.uy * barHalf - ry * barHalf,
+        pose.x + pose.ux * barHalf + rx * barHalf,
+        pose.y + pose.uy * barHalf + ry * barHalf,
+        0.38,
+        0,
+        elevation + 0.03,
+      );
+      appendRibbonQuad(
+        positions,
+        normals,
+        pose.x - pose.ux * barHalf + rx * barHalf,
+        pose.y - pose.uy * barHalf + ry * barHalf,
+        pose.x + pose.ux * barHalf - rx * barHalf,
+        pose.y + pose.uy * barHalf - ry * barHalf,
+        0.38,
+        0,
+        elevation + 0.03,
+      );
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
  * Find nearest directed simulation edge within `maxDistM` of a clicked map coordinate (x, y),
  * measuring distance to each edge's right-shifted carriageway center so two-way halves pick accurately.
  */

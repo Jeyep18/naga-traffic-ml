@@ -1,6 +1,7 @@
 import {
   isBusCorridorEdge,
   type NagaStandbyStation,
+  type ScenarioEdit,
   type SignalRuntimeState,
   TIME_OF_DAY_LIST,
   TIME_OF_DAY_PROFILES,
@@ -11,8 +12,10 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
+  Ban,
   Car,
   Clock,
   Compass,
@@ -22,17 +25,25 @@ import {
   HelpCircle,
   Layers,
   MapPin,
+  Minus,
   Moon,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
+  Plus,
+  Redo2,
   RotateCcw,
+  SlidersHorizontal,
   Sun,
   TimerReset,
+  Trash2,
+  Undo2,
   X,
 } from "lucide-react";
+import { useMemo } from "react";
 
+import { ComparisonCard } from "@/components/ComparisonCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -185,14 +196,31 @@ function SelectedStationCard({
 function SelectedRoadCard({
   edge,
   hasStation,
+  reverseEdgeId,
+  isExplicitClosed,
+  isClosedByReverseOneWay,
+  isOneWayOverride,
+  onToggleClose,
+  onToggleOneWay,
+  onRestoreReverseOneWay,
   onClear,
 }: {
   edge: EdgeData;
   hasStation: boolean;
+  reverseEdgeId: string | null;
+  isExplicitClosed: boolean;
+  isClosedByReverseOneWay: boolean;
+  isOneWayOverride: boolean;
+  onToggleClose: () => void;
+  onToggleOneWay: () => void;
+  onRestoreReverseOneWay: () => void;
   onClear: () => void;
 }) {
   const speedKph = Math.round(edge.maxSpeedMps * 3.6);
   const busAllowed = isBusCorridorEdge(edge);
+  const isEdited = isExplicitClosed || isClosedByReverseOneWay || isOneWayOverride;
+  const effectiveOneWay = edge.oneway || isOneWayOverride;
+
   return (
     <section
       aria-label="Selected road details"
@@ -200,7 +228,10 @@ function SelectedRoadCard({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold">{edge.name ?? "Unnamed street"}</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="truncate text-sm font-semibold">{edge.name ?? "Unnamed street"}</p>
+            {isEdited && <Badge variant="default">Edited</Badge>}
+          </div>
           <p className="text-xs text-muted-foreground">
             {edge.highway} · {Math.round(edge.lengthM)} m
           </p>
@@ -216,38 +247,98 @@ function SelectedRoadCard({
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        {edge.oneway && <Badge variant="default">One-way · No entry reverse</Badge>}
+        {isExplicitClosed && (
+          <Badge
+            variant="outline"
+            className="border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-fg)]"
+          >
+            Road closed
+          </Badge>
+        )}
+        {isClosedByReverseOneWay && (
+          <Badge
+            variant="outline"
+            className="border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-fg)]"
+          >
+            Blocked by one-way edit
+          </Badge>
+        )}
+        {effectiveOneWay && <Badge variant="default">One-way · No entry reverse</Badge>}
         <Badge variant={busAllowed ? "secondary" : "outline"}>
           {busAllowed ? "CBD Bus corridor" : "No CBD buses"}
         </Badge>
         {hasStation && <Badge variant="secondary">Standby bay road</Badge>}
       </div>
+
+      {/* M3 Live Sandbox Road Edits */}
+      <div className="flex flex-col gap-1.5">
+        {isClosedByReverseOneWay ? (
+          <Button
+            variant="secondary"
+            onClick={onRestoreReverseOneWay}
+            className="min-h-11 w-full text-xs font-medium"
+          >
+            <ArrowLeftRight data-icon="inline-start" aria-hidden="true" />
+            Restore two-way street
+          </Button>
+        ) : (
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            <Button
+              variant={isExplicitClosed ? "default" : "outline"}
+              onClick={onToggleClose}
+              className="min-h-11 w-full px-2.5 text-xs font-medium"
+            >
+              <Ban data-icon="inline-start" aria-hidden="true" />
+              {isExplicitClosed ? "Reopen road" : "Close road"}
+            </Button>
+            {!edge.oneway && reverseEdgeId !== null && (
+              <Button
+                variant={isOneWayOverride ? "default" : "outline"}
+                onClick={onToggleOneWay}
+                className="min-h-11 w-full px-2.5 text-xs font-medium"
+              >
+                <ArrowLeftRight data-icon="inline-start" aria-hidden="true" />
+                {isOneWayOverride ? "Restore 2-way" : "Make 1-way"}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
           <span className="text-muted-foreground">Lanes (this dir)</span>
-          <div className="flex items-center justify-between gap-1">
-            <span className="tabular-nums font-semibold">{edge.lanes}</span>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="whitespace-nowrap tabular-nums font-semibold">{edge.lanes}</span>
             <ProvenanceBadge source={edge.lanesSource} />
           </div>
         </div>
         <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
           <span className="text-muted-foreground">Speed limit</span>
-          <div className="flex items-center justify-between gap-1">
-            <span className="tabular-nums font-semibold">{speedKph} km/h</span>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="whitespace-nowrap tabular-nums font-semibold">{speedKph} km/h</span>
             <ProvenanceBadge source={edge.speedSource} />
           </div>
         </div>
         <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
           <span className="text-muted-foreground">Direction</span>
-          <div className="flex items-center justify-between gap-1">
-            <span className="font-semibold">{edge.oneway ? "One-way" : "Two-way"}</span>
-            <ProvenanceBadge source={edge.onewaySource} />
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="whitespace-nowrap font-semibold">
+              {effectiveOneWay ? "One-way" : "Two-way"}
+            </span>
+            {isOneWayOverride ? (
+              <Badge variant="default">Edited</Badge>
+            ) : (
+              <ProvenanceBadge source={edge.onewaySource} />
+            )}
           </div>
         </div>
         <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
           <span className="text-muted-foreground">Lane width</span>
-          <div className="flex items-center justify-between gap-1">
-            <span className="tabular-nums font-semibold">{edge.laneWidthM.toFixed(1)} m</span>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="whitespace-nowrap tabular-nums font-semibold">
+              {edge.laneWidthM.toFixed(1)} m
+            </span>
             <ProvenanceBadge source={edge.laneWidthSource} />
           </div>
         </div>
@@ -259,22 +350,34 @@ function SelectedRoadCard({
 function SelectedSignalCard({
   node,
   liveState,
+  effectiveGreenSecs,
+  isDisabled,
+  onSetPhaseGreen,
+  onToggleEnabled,
   onClear,
 }: {
   node: NodeData;
   liveState: SignalRuntimeState | null;
+  effectiveGreenSecs: readonly number[];
+  isDisabled: boolean;
+  onSetPhaseGreen: (phaseIndex: number, nextGreenSec: number, defaultGreenSec: number) => void;
+  onToggleEnabled: () => void;
   onClear: () => void;
 }) {
   const phases = node.signalConfig?.phases ?? [];
   const activePhase = liveState ? phases[liveState.phaseIndex] : undefined;
-  const lightLabel =
-    liveState?.light === "green"
+  const lightLabel = isDisabled
+    ? "Yield only"
+    : liveState?.light === "green"
       ? "Green"
       : liveState?.light === "yellow"
         ? "Yellow"
         : liveState?.light === "all_red"
           ? "All-Red"
           : null;
+  const hasTimingEdit = phases.some(
+    (p, idx) => (effectiveGreenSecs[idx] ?? p.greenSec) !== p.greenSec,
+  );
 
   return (
     <section
@@ -283,9 +386,10 @@ function SelectedSignalCard({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <p className="text-sm font-semibold">Traffic signal {node.id}</p>
             <ProvenanceBadge source={node.controlSource} />
+            {(isDisabled || hasTimingEdit) && <Badge variant="default">Edited</Badge>}
           </div>
           <p className="text-xs text-muted-foreground">
             {node.movements.length} turn movements · {phases.length} phases
@@ -305,39 +409,142 @@ function SelectedSignalCard({
       {liveState && activePhase && lightLabel && (
         <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs">
           <div className="min-w-0">
-            <span className="block truncate font-semibold">{activePhase.name}</span>
+            <span className="block truncate font-semibold">
+              {isDisabled ? "Signal turned off" : activePhase.name}
+            </span>
             <span className="tabular-nums text-muted-foreground">
-              {(liveState.remainingTicks * 0.1).toFixed(1)} s remaining
+              {isDisabled
+                ? "Drivers yield on box clearance"
+                : `${(liveState.remainingTicks * 0.1).toFixed(1)} s remaining`}
             </span>
           </div>
-          <Badge variant={liveState.light === "green" ? "default" : "outline"}>{lightLabel}</Badge>
+          <Badge variant={!isDisabled && liveState.light === "green" ? "default" : "outline"}>
+            {lightLabel}
+          </Badge>
         </div>
       )}
 
       {phases.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Phase timings</span>
+            <span>Green duration (live edit)</span>
             <ProvenanceBadge source={node.signalConfig?.timingSource ?? "estimated"} />
           </div>
-          {phases.map((p, idx) => (
-            <div
-              key={p.id}
-              className={cn(
-                "flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs",
-                liveState?.phaseIndex === idx && "border-primary",
-              )}
-            >
-              <span className="font-medium">{p.name}</span>
-              <span className="tabular-nums text-muted-foreground">
-                {p.greenSec}s green · {p.yellowSec}s yellow
-              </span>
-            </div>
-          ))}
+          {phases.map((p, idx) => {
+            const curGreen = effectiveGreenSecs[idx] ?? p.greenSec;
+            const minG = Math.max(5, p.minGreenSec);
+            const maxG = Math.min(120, Math.max(minG, p.maxGreenSec));
+            const phaseEdited = curGreen !== p.greenSec;
+            return (
+              <div
+                key={p.id}
+                className={cn(
+                  "flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1 text-xs",
+                  !isDisabled && liveState?.phaseIndex === idx && "border-primary",
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{p.name}</span>
+                  <span className="tabular-nums text-[11px] text-muted-foreground">
+                    {phaseEdited ? `Base ${p.greenSec}s · ` : ""}
+                    {p.yellowSec}s yellow
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    disabled={isDisabled || curGreen <= minG}
+                    onClick={() => onSetPhaseGreen(idx, Math.max(minG, curGreen - 5), p.greenSec)}
+                    aria-label={`Decrease ${p.name} green time by 5 seconds`}
+                    className="size-11"
+                  >
+                    <Minus aria-hidden="true" />
+                  </Button>
+                  <span
+                    className={cn(
+                      "min-w-9 text-center font-semibold tabular-nums",
+                      phaseEdited && "text-primary",
+                    )}
+                  >
+                    {curGreen}s
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    disabled={isDisabled || curGreen >= maxG}
+                    onClick={() => onSetPhaseGreen(idx, Math.min(maxG, curGreen + 5), p.greenSec)}
+                    aria-label={`Increase ${p.name} green time by 5 seconds`}
+                    className="size-11"
+                  >
+                    <Plus aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
+
+      <Button
+        variant={isDisabled ? "default" : "outline"}
+        onClick={onToggleEnabled}
+        className="min-h-11 w-full text-xs font-medium"
+      >
+        <Ban data-icon="inline-start" aria-hidden="true" />
+        {isDisabled ? "Restore traffic signal" : "Disable signal (Yield only)"}
+      </Button>
     </section>
   );
+}
+
+const TOUR_STEPS = [
+  {
+    title: "Watch Naga's 7:30 AM rush",
+    body: "Orbit the map or click any jeepney, bus, tricycle, or car to follow it. Live road colors show where queues build.",
+  },
+  {
+    title: "Edit any road or traffic light",
+    body: "Click a road to close it or make it one-way, click a traffic light to change green times, or restrict jeepneys to marked stops.",
+  },
+  {
+    title: "Compare Before vs After",
+    body: "Every edit runs an unedited baseline twin on the same seed. Undo anytime (Ctrl+Z) or click Replay from 00:00.",
+  },
+] as const;
+
+function formatEdgeName(edgeId: string, edgeById: ReadonlyMap<string, EdgeData>): string {
+  const name = edgeById.get(edgeId)?.name;
+  return name && name.trim().length > 0 ? name : `Unnamed street (${edgeId})`;
+}
+
+function formatSignalName(nodeId: string, edgeById: ReadonlyMap<string, EdgeData>): string {
+  const names = new Set<string>();
+  for (const e of edgeById.values()) {
+    if ((e.toNode === nodeId || e.fromNode === nodeId) && e.name?.trim()) names.add(e.name);
+  }
+  return names.size > 0 ? Array.from(names).slice(0, 2).join(" / ") : nodeId;
+}
+
+function formatEditLabel(edit: ScenarioEdit, edgeById: ReadonlyMap<string, EdgeData>): string {
+  switch (edit.type) {
+    case "close_edge":
+      return `Closed: ${formatEdgeName(edit.edgeId, edgeById)}`;
+    case "set_oneway":
+      return `${edit.oneway ? "One-way" : "Two-way"}: ${formatEdgeName(edit.edgeId, edgeById)}`;
+    case "set_lanes":
+      return `Lanes (${edit.lanes}): ${formatEdgeName(edit.edgeId, edgeById)}`;
+    case "set_signal_timing":
+      return `Signal at ${formatSignalName(edit.nodeId, edgeById)}, phase ${edit.phaseIndex + 1}: ${edit.greenSec}s green`;
+    case "toggle_signal":
+      return `Signal at ${formatSignalName(edit.nodeId, edgeById)}: ${edit.enabled ? "Active" : "Yield only"}`;
+    case "set_jeepney_stops":
+      return edit.policy === "marked_stops_only"
+        ? "Jeepneys: Marked stops only"
+        : "Jeepneys: Stop anywhere";
+    case "set_curb_parking":
+      return `Curbside parked cars: ${edit.enabled ? "On" : "Off"}`;
+  }
 }
 
 export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
@@ -393,6 +600,8 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const setTimeOfDay = useAppStore((s) => s.setTimeOfDay);
   const enableCurbParking = useAppStore((s) => s.enableCurbParking);
   const setEnableCurbParking = useAppStore((s) => s.setEnableCurbParking);
+  const jeepneyStopPolicy = useAppStore((s) => s.jeepneyStopPolicy);
+  const setJeepneyStopPolicy = useAppStore((s) => s.setJeepneyStopPolicy);
   const startBenchmark = useAppStore((s) => s.startBenchmark);
   const resetSim = useAppStore((s) => s.resetSim);
   const simMetrics = useAppStore((s) => s.simMetrics);
@@ -403,19 +612,106 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
   const followedNotice = useAppStore((s) => s.followedNotice);
   const dismissFollowedNotice = useAppStore((s) => s.dismissFollowedNotice);
 
+  // M3 Sandbox edits, undo/redo, before/after comparison, & tour
+  const sandboxEdits = useAppStore((s) => s.sandboxEdits);
+  const undoStack = useAppStore((s) => s.undoStack);
+  const redoStack = useAppStore((s) => s.redoStack);
+  const closedEdgeIds = useAppStore((s) => s.closedEdgeIds);
+  const oneWayOverrideEdgeIds = useAppStore((s) => s.oneWayOverrideEdgeIds);
+  const disabledSignalNodeIds = useAppStore((s) => s.disabledSignalNodeIds);
+  const signalTimings = useAppStore((s) => s.signalTimings);
+  const baselineComparison = useAppStore((s) => s.baselineComparison);
+  const toggleCloseEdge = useAppStore((s) => s.toggleCloseEdge);
+  const toggleOneWayEdge = useAppStore((s) => s.toggleOneWayEdge);
+  const setSignalPhaseGreen = useAppStore((s) => s.setSignalPhaseGreen);
+  const toggleSignalEnabled = useAppStore((s) => s.toggleSignalEnabled);
+  const removeSandboxEditAt = useAppStore((s) => s.removeSandboxEditAt);
+  const undoSandboxEdit = useAppStore((s) => s.undoSandboxEdit);
+  const redoSandboxEdit = useAppStore((s) => s.redoSandboxEdit);
+  const clearAllSandboxEdits = useAppStore((s) => s.clearAllSandboxEdits);
+  const replayFromStart = useAppStore((s) => s.replayFromStart);
+  const tourStep = useAppStore((s) => s.tourStep);
+  const advanceTour = useAppStore((s) => s.advanceTour);
+  const dismissTour = useAppStore((s) => s.dismissTour);
+  const reopenTour = useAppStore((s) => s.reopenTour);
+
   const { network, buildings } = bundle;
   const stats = network.stats;
-  const selectedEdge = selectedEdgeId
-    ? (network.edges.find((e) => e.id === selectedEdgeId) ?? null)
-    : null;
+
+  const { edgeById, reverseEdgeMap } = useMemo(() => {
+    const byId = new Map<string, EdgeData>();
+    const byPair = new Map<string, EdgeData[]>();
+    for (let i = 0; i < network.edges.length; i++) {
+      const e = network.edges[i];
+      if (!e) continue;
+      byId.set(e.id, e);
+      const key = `${e.fromNode}:${e.toNode}`;
+      const list = byPair.get(key);
+      if (list) list.push(e);
+      else byPair.set(key, [e]);
+    }
+    const revMap = new Map<string, string>();
+    for (let i = 0; i < network.edges.length; i++) {
+      const e = network.edges[i];
+      if (!e) continue;
+      const revList = byPair.get(`${e.toNode}:${e.fromNode}`);
+      if (!revList || revList.length === 0) continue;
+      const sameName = revList.find((c) => c.id !== e.id && c.name === e.name);
+      const match = sameName ?? revList.find((c) => c.id !== e.id);
+      if (match) revMap.set(e.id, match.id);
+    }
+    return { edgeById: byId, reverseEdgeMap: revMap };
+  }, [network.edges]);
+
+  const selectedEdge = selectedEdgeId ? (edgeById.get(selectedEdgeId) ?? null) : null;
+  const selectedEdgeRevId = selectedEdge ? (reverseEdgeMap.get(selectedEdge.id) ?? null) : null;
+  const selectedEdgeExplicitClosed = selectedEdge
+    ? sandboxEdits.some((e) => e.type === "close_edge" && e.edgeId === selectedEdge.id)
+    : false;
+  const selectedEdgeOneWayOverride = selectedEdge
+    ? sandboxEdits.some(
+        (e) => e.type === "set_oneway" && e.edgeId === selectedEdge.id && e.oneway,
+      ) || oneWayOverrideEdgeIds.includes(selectedEdge.id)
+    : false;
+  const selectedEdgeClosedByReverse = Boolean(
+    selectedEdge &&
+    !selectedEdgeExplicitClosed &&
+    (closedEdgeIds.includes(selectedEdge.id) ||
+      (selectedEdgeRevId !== null &&
+        sandboxEdits.some(
+          (e) => e.type === "set_oneway" && e.edgeId === selectedEdgeRevId && e.oneway,
+        ))),
+  );
+
   const selectedNode = selectedNodeId
     ? (network.nodes.find((n) => n.id === selectedNodeId) ?? null)
     : null;
+  const selectedNodeDisabled = selectedNode
+    ? sandboxEdits.some(
+        (e) => e.type === "toggle_signal" && e.nodeId === selectedNode.id && !e.enabled,
+      ) || disabledSignalNodeIds.includes(selectedNode.id)
+    : false;
+  const selectedNodeGreenSecs = useMemo(() => {
+    if (!selectedNode?.signalConfig) return [];
+    const base = selectedNode.signalConfig.phases.map((p) => p.greenSec);
+    const workerTimings = signalTimings[selectedNode.id];
+    const out = base.map((sec, idx) => workerTimings?.[idx] ?? sec);
+    for (let i = 0; i < sandboxEdits.length; i++) {
+      const e = sandboxEdits[i];
+      if (e?.type === "set_signal_timing" && e.nodeId === selectedNode.id) {
+        if (e.phaseIndex >= 0 && e.phaseIndex < out.length) {
+          out[e.phaseIndex] = e.greenSec;
+        }
+      }
+    }
+    return out;
+  }, [selectedNode, signalTimings, sandboxEdits]);
+
   const selectedStation = selectedStationId
     ? (stations.find((st) => st.id === selectedStationId) ?? null)
     : null;
   const selectedStationRoad = selectedStation
-    ? (network.edges.find((e) => e.id === selectedStation.edgeId)?.name ?? null)
+    ? (edgeById.get(selectedStation.edgeId)?.name ?? null)
     : null;
 
   const avgSpeedKph = simMetrics ? simMetrics.avgSpeedMps * 3.6 : 0;
@@ -433,7 +729,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               Naga Traffic Sandbox
             </h1>
             <span className="hidden text-xs text-muted-foreground sm:inline">
-              M4 Local Traffic · Centro, Panganiban &amp; Magsaysay
+              M3 Sandbox · Centro, Panganiban &amp; Magsaysay
             </span>
           </div>
           <Separator orientation="vertical" className="mx-1 h-7" />
@@ -552,17 +848,24 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
           </Button>
 
           <Button
-            variant="ghost"
-            size="icon"
+            variant={sandboxEdits.length > 0 && !inspectorOpen ? "default" : "ghost"}
+            size={sandboxEdits.length > 0 && !inspectorOpen ? "default" : "icon"}
             onClick={toggleInspector}
             aria-label={inspectorOpen ? "Hide inspector panel" : "Show inspector panel"}
             aria-expanded={inspectorOpen}
-            className="size-11"
+            className={cn(
+              sandboxEdits.length > 0 && !inspectorOpen
+                ? "min-h-11 gap-1.5 px-2.5 text-xs tabular-nums"
+                : "size-11",
+            )}
           >
             {inspectorOpen ? (
               <PanelRightClose aria-hidden="true" />
             ) : (
-              <PanelRightOpen aria-hidden="true" />
+              <>
+                <PanelRightOpen aria-hidden="true" />
+                {sandboxEdits.length > 0 && <span>{sandboxEdits.length}</span>}
+              </>
             )}
           </Button>
         </div>
@@ -614,8 +917,54 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
         </div>
       )}
 
-      {/* Middle area: Desktop side drawer OR Mobile collapsible bottom sheet */}
+      {/* Middle area: First-run tour (left) + Desktop side drawer OR Mobile collapsible bottom sheet */}
       <div className="relative flex flex-1 items-end justify-between gap-2 overflow-hidden py-2 md:items-start md:justify-end">
+        {/* Compact 3-step First-Run Tour (dismissible, hidden on narrow phones while drawer is open) */}
+        {tourStep !== null && TOUR_STEPS[tourStep] && (
+          <section
+            aria-label="Quick start tour"
+            className={cn(
+              "pointer-events-auto flex w-full max-w-xs flex-col gap-2 self-start rounded-xl border border-primary/40 bg-card p-3 shadow-sm backdrop-blur-sm md:mr-auto",
+              inspectorOpen && "hidden md:flex",
+            )}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-primary tabular-nums">
+                  Quick tour · Step {tourStep + 1} of {TOUR_STEPS.length}
+                </span>
+                <h2 className="text-sm font-semibold leading-snug text-foreground">
+                  {TOUR_STEPS[tourStep].title}
+                </h2>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={dismissTour}
+                aria-label="Dismiss quick tour"
+                className="size-11 shrink-0"
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {TOUR_STEPS[tourStep].body}
+            </p>
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                variant="ghost"
+                onClick={dismissTour}
+                className="min-h-11 px-3 text-xs text-muted-foreground"
+              >
+                Skip
+              </Button>
+              <Button variant="default" onClick={advanceTour} className="min-h-11 px-4 text-xs">
+                {tourStep >= TOUR_STEPS.length - 1 ? "Start exploring" : "Next"}
+              </Button>
+            </div>
+          </section>
+        )}
+
         {/* Street-level directional pan pad */}
         {cameraMode === "street" && (
           <div
@@ -748,6 +1097,15 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               <SelectedRoadCard
                 edge={selectedEdge}
                 hasStation={stations.some((st) => st.edgeId === selectedEdge.id)}
+                reverseEdgeId={selectedEdgeRevId}
+                isExplicitClosed={selectedEdgeExplicitClosed}
+                isClosedByReverseOneWay={selectedEdgeClosedByReverse}
+                isOneWayOverride={selectedEdgeOneWayOverride}
+                onToggleClose={() => toggleCloseEdge(selectedEdge.id)}
+                onToggleOneWay={() => toggleOneWayEdge(selectedEdge.id)}
+                onRestoreReverseOneWay={() => {
+                  if (selectedEdgeRevId) toggleOneWayEdge(selectedEdgeRevId);
+                }}
                 onClear={() => selectEdge(null)}
               />
             )}
@@ -755,9 +1113,135 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               <SelectedSignalCard
                 node={selectedNode}
                 liveState={selectedSignalState}
+                effectiveGreenSecs={selectedNodeGreenSecs}
+                isDisabled={selectedNodeDisabled}
+                onSetPhaseGreen={(phaseIdx, nextSec, defaultSec) =>
+                  setSignalPhaseGreen(selectedNode.id, phaseIdx, nextSec, defaultSec)
+                }
+                onToggleEnabled={() => toggleSignalEnabled(selectedNode.id)}
                 onClear={() => selectNode(null)}
               />
             )}
+
+            {/* Before vs After Baseline Comparison (visible once any edit is active) */}
+            <ComparisonCard
+              metrics={simMetrics}
+              comparison={baselineComparison}
+              editCount={sandboxEdits.length}
+              onReplayFromStart={replayFromStart}
+            />
+
+            {/* M3 Sandbox Edit Controls & History */}
+            <section aria-label="Sandbox edit tools" className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                  Sandbox edits
+                </div>
+                {sandboxEdits.length > 0 && (
+                  <span className="tabular-nums text-xs text-muted-foreground">
+                    {sandboxEdits.length} active
+                  </span>
+                )}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Edit history controls"
+                className="grid grid-cols-3 gap-1"
+              >
+                <Button
+                  variant="outline"
+                  disabled={undoStack.length === 0}
+                  onClick={undoSandboxEdit}
+                  aria-label="Undo last edit (Ctrl+Z)"
+                  title="Undo (Ctrl+Z)"
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  <Undo2 data-icon="inline-start" aria-hidden="true" />
+                  Undo
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={redoStack.length === 0}
+                  onClick={redoSandboxEdit}
+                  aria-label="Redo edit (Ctrl+Shift+Z)"
+                  title="Redo (Ctrl+Shift+Z)"
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  <Redo2 data-icon="inline-start" aria-hidden="true" />
+                  Redo
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={sandboxEdits.length === 0}
+                  onClick={clearAllSandboxEdits}
+                  aria-label="Clear all sandbox edits"
+                  title="Restore base Naga roads and signals"
+                  className="min-h-11 px-2 text-xs font-medium"
+                >
+                  <Trash2 data-icon="inline-start" aria-hidden="true" />
+                  Clear all
+                </Button>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">Jeepney passenger stops</span>
+                <div
+                  role="group"
+                  aria-label="Jeepney stop policy"
+                  className="grid grid-cols-2 gap-1"
+                >
+                  <Button
+                    variant={jeepneyStopPolicy === "anywhere" ? "secondary" : "outline"}
+                    aria-pressed={jeepneyStopPolicy === "anywhere"}
+                    onClick={() => setJeepneyStopPolicy("anywhere")}
+                    className="min-h-11 px-2 text-xs font-medium"
+                  >
+                    Stop anywhere
+                  </Button>
+                  <Button
+                    variant={jeepneyStopPolicy === "marked_stops_only" ? "default" : "outline"}
+                    aria-pressed={jeepneyStopPolicy === "marked_stops_only"}
+                    onClick={() => setJeepneyStopPolicy("marked_stops_only")}
+                    className="min-h-11 px-2 text-xs font-medium"
+                  >
+                    Marked stops only
+                  </Button>
+                </div>
+              </div>
+
+              {sandboxEdits.length > 0 ? (
+                <ul className="flex flex-col gap-1">
+                  {sandboxEdits.map((edit, idx) => (
+                    <li
+                      key={`${edit.type}-${idx}`}
+                      className="flex items-center justify-between gap-1.5 rounded-md border border-border bg-secondary/40 pl-2.5 pr-0.5 text-xs"
+                    >
+                      <span className="truncate font-medium">
+                        {formatEditLabel(edit, edgeById)}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => removeSandboxEditAt(idx)}
+                        aria-label={`Remove edit: ${formatEditLabel(edit, edgeById)}`}
+                        className="size-11 shrink-0"
+                      >
+                        <X aria-hidden="true" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Click any road to close or make it one-way, or click any traffic light to tune
+                  green times.
+                </p>
+              )}
+            </section>
+
+            <Separator />
 
             {/* Live Traffic Telemetry & Playback */}
             <section className="flex flex-col gap-2">
@@ -1183,6 +1667,16 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
               className="size-11 bg-card shadow-sm"
             >
               <HelpCircle aria-hidden="true" />
+            </Button>
+          )}
+          {tourStep === null && (
+            <Button
+              variant="outline"
+              onClick={reopenTour}
+              aria-label="Open 3-step quick tour"
+              className="hidden min-h-11 bg-card px-2.5 text-xs shadow-sm sm:inline-flex"
+            >
+              Tour
             </Button>
           )}
         </div>

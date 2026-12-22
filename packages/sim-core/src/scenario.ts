@@ -1,5 +1,7 @@
 /** Versioned scenario format and forward migration helpers (v1 foundation for M3/M6). */
 
+import type { JeepneyStopPolicy } from "./types";
+
 export interface ScenarioVehicleMix {
   readonly car: number;
   readonly motorcycle: number;
@@ -19,7 +21,9 @@ export type ScenarioEdit =
       readonly phaseIndex: number;
       readonly greenSec: number;
     }
-  | { readonly type: "toggle_signal"; readonly nodeId: string; readonly enabled: boolean };
+  | { readonly type: "toggle_signal"; readonly nodeId: string; readonly enabled: boolean }
+  | { readonly type: "set_jeepney_stops"; readonly policy: JeepneyStopPolicy }
+  | { readonly type: "set_curb_parking"; readonly enabled: boolean };
 
 export interface ScenarioConfigV1 {
   readonly v: 1;
@@ -130,6 +134,22 @@ function parseScenarioEdit(raw: unknown, idx: number): ScenarioEdit {
         throw new Error(`Invalid scenario edit[${idx}].enabled: expected boolean.`);
       }
       return { type: "toggle_signal", nodeId: requireId("nodeId"), enabled };
+    }
+    case "set_jeepney_stops": {
+      const policy = e["policy"];
+      if (policy !== "anywhere" && policy !== "marked_stops_only") {
+        throw new Error(
+          `Invalid scenario edit[${idx}].policy: expected 'anywhere' or 'marked_stops_only'.`,
+        );
+      }
+      return { type: "set_jeepney_stops", policy };
+    }
+    case "set_curb_parking": {
+      const enabled = e["enabled"];
+      if (typeof enabled !== "boolean") {
+        throw new Error(`Invalid scenario edit[${idx}].enabled: expected boolean.`);
+      }
+      return { type: "set_curb_parking", enabled };
     }
     default:
       throw new Error(`Unknown scenario edit type at index ${idx}.`);
