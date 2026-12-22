@@ -79,6 +79,7 @@ function captureBaselineSample(targetSim: TrafficSimulation): BaselineComparison
     stoppedCount: m.stoppedCount,
     totalArrived: m.totalArrived,
     totalAbandoned: m.totalAbandoned,
+    totalTowed: m.totalTowed,
     activeCount: m.activeCount,
   };
 }

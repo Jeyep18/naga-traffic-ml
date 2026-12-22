@@ -298,6 +298,8 @@ export function ComparisonCard({
               <dd className="tabular-nums text-xs text-muted-foreground">
                 Before: {base.totalArrived}
                 {metrics.totalAbandoned > 0 && ` · ${metrics.totalAbandoned} cut short by closures`}
+                {metrics.totalTowed + base.totalTowed > 0 &&
+                  ` · Towed: ${metrics.totalTowed} (before: ${base.totalTowed})`}
               </dd>
             </div>
           </dl>

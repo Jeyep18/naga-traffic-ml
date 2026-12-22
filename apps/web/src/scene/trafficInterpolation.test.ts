@@ -220,6 +220,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       totalSpawned: 820,
       totalArrived: 20,
       totalAbandoned: 0,
+      totalTowed: 0,
       queuedDemand: 0,
       stoppedCount: 40,
       avgSpeedMps: 5,
@@ -348,9 +349,9 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     store.setSpawnRatePerMin(260);
     store.setTimeOfDay("late_night");
     expect(useAppStore.getState().timeOfDay).toBe("late_night");
-    expect(useAppStore.getState().spawnRatePerMin).toBe(80);
+    expect(useAppStore.getState().spawnRatePerMin).toBe(25);
     store.setTimeOfDay("morning_rush");
-    expect(useAppStore.getState().spawnRatePerMin).toBe(260);
+    expect(useAppStore.getState().spawnRatePerMin).toBe(70);
 
     store.setEnableCurbParking(false);
     expect(useAppStore.getState().enableCurbParking).toBe(false);
@@ -514,6 +515,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
         totalSpawned: 120,
         totalArrived: 10,
         totalAbandoned: 0,
+        totalTowed: 0,
         queuedDemand: 0,
         stoppedCount: 15,
         avgSpeedMps: 6.5,
@@ -539,6 +541,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
           stoppedCount: 22,
           totalArrived: 8,
           totalAbandoned: 0,
+          totalTowed: 0,
           activeCount: 112,
         },
         series: [

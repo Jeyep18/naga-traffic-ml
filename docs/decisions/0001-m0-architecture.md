@@ -45,7 +45,7 @@ We are building Naga Traffic Sandbox, a free static-hosted 3D browser sandbox fo
    - Include a flat Naga River water strip (`water.json`) for instant spatial orientation.
    - Default visual direction: daylight architectural-model look with dark theme toggle, framed over Panganiban Drive and the Centro/Magsaysay corridor (weekday 7:30 AM rush default in M3/M4).
 
-9. **M5 RL traffic signals and browser inference:**
+9. **M5 RL traffic signals and browser inference** (browser inference superseded by [ADR 0002](0002-m5-signal-control.md))**:**
    - Train one shared decentralized PPO policy applied per junction (local queues, waiting times, active phase, downstream spillback; keep/switch every 5 s with safety min-green/yellow locks) via headless Node `sim-runner` over JSONL stdio.
    - Export to ONNX and run in the browser via `onnxruntime-web` bundling only `ort-wasm-simd-threaded.wasm` (14.16 MiB, single-threaded `numThreads = 1`, lazy-loaded), staying under Cloudflare Pages' 25 MiB single-file limit.
 

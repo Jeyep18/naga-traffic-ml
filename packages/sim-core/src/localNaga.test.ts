@@ -182,7 +182,7 @@ describe("M4 Local Naga Traffic behaviors", () => {
 
     const finalM = sim.getMetrics();
     expect(verifiedGenuineArrivals).toBeGreaterThan(10);
-    expect(finalM.totalSpawned).toBe(finalM.activeCount + finalM.totalArrived);
+    expect(finalM.totalSpawned).toBe(finalM.activeCount + finalM.totalArrived + finalM.totalTowed);
     expect(finalM.fleetCounts.bus).toBeLessThanOrEqual(10);
     expect(finalM.fleetCounts.jeepney).toBeLessThanOrEqual(55);
   });

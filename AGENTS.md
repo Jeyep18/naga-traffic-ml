@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Client-only 3D traffic simulation sandbox built on Naga City's real OpenStreetMap roads, with offline-trained ML features (RL traffic signals, later surrogate predictor and planner) running in the browser via ONNX at $0/month on static hosting.
+Client-only 3D traffic simulation sandbox built on Naga City's real OpenStreetMap roads, with offline-trained ML features (RL traffic signals, later surrogate predictor and planner) running in the browser as small TypeScript policies at $0/month on static hosting.
 
 Core invariants:
 

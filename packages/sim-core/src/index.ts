@@ -24,6 +24,14 @@ export {
   type ScenarioEdit,
   type ScenarioVehicleMix,
 } from "./scenario";
+export { longestQueuePhase, SIGNAL_DECISION_TICKS, SIGNAL_SENSOR_RANGE_M } from "./signalControl";
+export {
+  type PolicyLayer,
+  policyPhase,
+  SIGNAL_FEATURE_COUNT,
+  signalFeatures,
+  type SignalPolicy,
+} from "./signalPolicy";
 export { SignalController } from "./signals";
 export {
   type ControlType,
@@ -36,7 +44,10 @@ export {
   type PhaseArbitration,
   type Point2D,
   type Provenance,
+  type SignalControlMode,
   type SignalLight,
+  type SignalObservation,
+  type SignalPhaseObservation,
   type SignalRuntimeState,
   type SimEdge,
   type SimMetrics,

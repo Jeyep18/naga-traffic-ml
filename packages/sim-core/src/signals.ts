@@ -1,5 +1,5 @@
 /**
- * Integer-tick fixed-time traffic signal controller with pluggable phase override hook (M5-ready).
+ * Integer-tick fixed-time traffic signal controller with an adaptive mode driven by phase requests.
  * Tracks elapsed durations in integer 0.1 s ticks to avoid floating-point boundary drift.
  */
 
@@ -22,7 +22,9 @@ interface SignalSlot {
   phaseIndex: number;
   light: SignalLight;
   elapsedTicks: number;
-  /** Optional external phase switch request (used by M5 RL controller). */
+  /** Ticks since each phase last had green. */
+  readonly redTicks: number[];
+  /** Phase to serve next, set by an adaptive controller. */
   requestedNextPhaseIndex: number | null;
 }
 
@@ -31,6 +33,8 @@ export class SignalController {
   private readonly slotsByNodeId: Map<string, SignalSlot> = new Map();
   private readonly orderedSlots: SignalSlot[] = [];
   private readonly ticksPerSecond: number;
+  /** When true, greens run until switched or until their maximum, not their configured time. */
+  private adaptive = false;
 
   constructor(nodes: readonly SimNode[], dtSec = 0.1) {
     if (!Number.isFinite(dtSec) || dtSec !== 0.1) {
@@ -71,6 +75,7 @@ export class SignalController {
         phaseIndex: 0,
         light: "green",
         elapsedTicks: 0,
+        redTicks: compiled.map(() => 0),
         requestedNextPhaseIndex: null,
       };
 
@@ -102,9 +107,13 @@ export class SignalController {
     if (!cur) return;
 
     slot.elapsedTicks += 1;
+    for (let p = 0; p < slot.redTicks.length; p++) {
+      const isGreen = p === slot.phaseIndex && slot.light === "green";
+      slot.redTicks[p] = isGreen ? 0 : (slot.redTicks[p] ?? 0) + 1;
+    }
 
     if (slot.light === "green") {
-      if (slot.elapsedTicks >= cur.greenTicks) {
+      if (slot.elapsedTicks >= this.greenLimitTicks(slot, cur)) {
         slot.light = "yellow";
         slot.elapsedTicks = 0;
       }
@@ -129,6 +138,30 @@ export class SignalController {
     }
   }
 
+  private greenLimitTicks(slot: SignalSlot, cur: CompiledPhase): number {
+    // A signal with one phase has nothing to choose, so it keeps its configured cycle
+    if (!this.adaptive || slot.phases.length < 2) return cur.greenTicks;
+    return Math.round(cur.phase.maxGreenSec * this.ticksPerSecond);
+  }
+
+  setAdaptive(adaptive: boolean): void {
+    this.adaptive = adaptive;
+  }
+
+  /** Whether `requestPhaseSwitch` would accept a different phase now. */
+  canSwitch(nodeIndex: number): boolean {
+    const slot = this.slotsByNodeIndex.get(nodeIndex);
+    const cur = slot?.phases[slot.phaseIndex];
+    if (!slot || !cur || !slot.enabled || slot.light !== "green") return false;
+    return slot.elapsedTicks >= Math.round(cur.phase.minGreenSec * this.ticksPerSecond);
+  }
+
+  /** Ticks since each phase last had green, or null if unsignalized or switched off. */
+  getRedTicks(nodeIndex: number): readonly number[] | null {
+    const slot = this.slotsByNodeIndex.get(nodeIndex);
+    return slot?.enabled ? slot.redTicks : null;
+  }
+
   private switchToNextPhase(slot: SignalSlot): void {
     const nextIdx =
       slot.requestedNextPhaseIndex !== null
@@ -138,23 +171,19 @@ export class SignalController {
     slot.phaseIndex = nextIdx;
     slot.light = "green";
     slot.elapsedTicks = 0;
+    slot.redTicks[nextIdx] = 0;
   }
 
   /**
-   * M5 RL hook: request switching out of the current green phase (respecting minGreenSec).
+   * Requests switching out of the current green phase (respecting minGreenSec).
    * Transitions safely through yellow + all_red before activating `targetPhaseIndex`.
    */
   requestPhaseSwitch(nodeIndex: number, targetPhaseIndex: number): boolean {
     const slot = this.slotsByNodeIndex.get(nodeIndex);
-    if (!slot || slot.light !== "green") return false;
-    const cur = slot.phases[slot.phaseIndex];
-    if (!cur) return false;
-    const minGreenTicks = Math.round(cur.phase.minGreenSec * this.ticksPerSecond);
-    if (slot.elapsedTicks < minGreenTicks) return false;
-    const normalizedTarget = targetPhaseIndex % slot.phases.length;
-    if (normalizedTarget === slot.phaseIndex) return false;
+    if (!slot || !this.canSwitch(nodeIndex)) return false;
+    if (targetPhaseIndex === slot.phaseIndex || !slot.phases[targetPhaseIndex]) return false;
 
-    slot.requestedNextPhaseIndex = normalizedTarget;
+    slot.requestedNextPhaseIndex = targetPhaseIndex;
     slot.light = "yellow";
     slot.elapsedTicks = 0;
     return true;
@@ -236,7 +265,7 @@ export class SignalController {
     if (!cur) return null;
     const targetTicks =
       slot.light === "green"
-        ? cur.greenTicks
+        ? this.greenLimitTicks(slot, cur)
         : slot.light === "yellow"
           ? cur.yellowTicks
           : cur.allRedTicks;

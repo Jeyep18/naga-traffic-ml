@@ -223,6 +223,25 @@ def _approach_axis_bucket(unit: Point2D) -> int:
     return int(((angle + 22.5) % 180.0) // 45.0)
 
 
+def _turn_control_point(p0: Point2D, in_u: Point2D, p2: Point2D, out_u: Point2D) -> Point2D:
+    """Bezier control point where the entry and exit lane directions meet.
+
+    Keeps each turn path tangent to its own lanes, so neighboring and opposing lanes stay a lane
+    width apart through the junction. Near-parallel or diverging lanes use the straight midpoint.
+    """
+    dx, dy = p2[0] - p0[0], p2[1] - p0[1]
+    mid = (p0[0] + dx * 0.5, p0[1] + dy * 0.5)
+    cross = in_u[0] * out_u[1] - in_u[1] * out_u[0]
+    if abs(cross) < 0.17:  # Under about 10 degrees apart
+        return mid
+    along_in = (dx * out_u[1] - dy * out_u[0]) / cross
+    along_out = (in_u[0] * dy - in_u[1] * dx) / cross
+    chord = (dx * dx + dy * dy) ** 0.5
+    if not (0.0 < along_in < 1.5 * chord and 0.0 < along_out < 1.5 * chord):
+        return mid
+    return (p0[0] + in_u[0] * along_in, p0[1] + in_u[1] * along_in)
+
+
 def _build_node_movements_and_signals(
     nodes_by_id: dict[str, NodeData],
     edges_by_id: dict[str, EdgeData],
@@ -244,7 +263,6 @@ def _build_node_movements_and_signals(
         mov_lines: dict[str, LineString] = {}
         mov_in_source: dict[str, tuple[str, int]] = {}
         mov_out_target: dict[str, tuple[str, int]] = {}
-        center: Point2D = (node.x, node.y)
 
         for e_in in in_list:
             non_reverse_outs = [eo for eo in out_list if eo.toNode != e_in.fromNode]
@@ -278,8 +296,7 @@ def _build_node_movements_and_signals(
                     out_off = _lane_right_offset(tl, e_out.lanes, e_out.laneWidthM, e_out.oneway)
                     p0 = offset_point_right(in_base_pt, in_u, in_off)
                     p2 = offset_point_right(out_base_pt, out_u, out_off)
-                    mid = ((p0[0] + p2[0]) * 0.5, (p0[1] + p2[1]) * 0.5)
-                    ctrl = (mid[0] * 0.35 + center[0] * 0.65, mid[1] * 0.35 + center[1] * 0.65)
+                    ctrl = _turn_control_point(p0, in_u, p2, out_u)
                     raw_curve = sample_quadratic_bezier(p0, ctrl, p2, segments=4)
                     kin = compute_polyline_kinematics(raw_curve, min_total_length_m=0.05)
                     if kin is None:

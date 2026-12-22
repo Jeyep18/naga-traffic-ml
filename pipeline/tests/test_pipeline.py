@@ -300,6 +300,16 @@ def test_signal_dedup_lane_merge_conflicts_and_submeter_bridge(tmp_path: Path) -
     assert merge_movs[1].id in merge_movs[0].conflictsWith
     assert merge_movs[0].id in merge_movs[1].conflictsWith
 
+    # Straight lanes stay straight through the junction, not pinched toward the node center
+    way_edges = {e.id for e in network.edges if e.osmWayId == 102}
+    through = [m for m in n10.movements if m.fromEdge in way_edges and m.toEdge in way_edges]
+    assert len(through) == 4
+    for m in through:
+        (x0, y0), (x1, y1) = m.points[0], m.points[-1]
+        chord = math.hypot(x1 - x0, y1 - y0)
+        for x, y in m.points:
+            assert abs((x - x0) * (y1 - y0) - (y - y0) * (x1 - x0)) / chord < 0.1
+
 
 # --- Minimal protobuf writer helpers to test PBF clipping directly ---
 

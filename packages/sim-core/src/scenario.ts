@@ -47,7 +47,7 @@ export const DEFAULT_SCENARIO_V1: ScenarioConfigV1 = {
   seed: 20260730,
   simSpeed: 1,
   demand: {
-    spawnRatePerMin: 260,
+    spawnRatePerMin: 70,
     maxVehicles: 1000,
     vehicleMix: {
       car: 0.24,

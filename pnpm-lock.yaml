@@ -295,6 +295,22 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(jiti@2.7.0))
 
+  packages/sim-runner:
+    dependencies:
+      '@naga/sim-core':
+        specifier: workspace:*
+        version: link:../sim-core
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.5
+      rolldown:
+        specifier: ^1.5.1
+        version: 1.5.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
 packages:
 
   '@babel/code-frame@7.29.20':

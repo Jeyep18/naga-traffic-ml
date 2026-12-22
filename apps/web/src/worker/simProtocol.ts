@@ -19,6 +19,7 @@ export interface BaselineComparisonSample {
   readonly stoppedCount: number;
   readonly totalArrived: number;
   readonly totalAbandoned: number;
+  readonly totalTowed: number;
   readonly activeCount: number;
 }
 

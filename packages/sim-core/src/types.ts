@@ -253,6 +253,7 @@ export interface TimeOfDayProfile {
   readonly id: TimeOfDayId;
   readonly label: string;
   readonly clockHint: string;
+  /** Measured to stay steady for 30 simulated minutes; the network carries little more than this. */
   readonly defaultSpawnRatePerMin: number;
   readonly fleetMix: FleetMixWeights;
   /** Multiplier applied to POI categories when selecting origins vs destinations. */
@@ -303,6 +304,38 @@ export const enum VehicleStateFlags {
   StandbyAtStation = 64,
 }
 
+/**
+ * Who runs the traffic signals:
+ * - `fixed`: each phase runs for its configured green time;
+ * - `longest_queue`: every 5 s, switch to the phase with the most vehicles near its stop lines, plus a
+ *   bonus for time spent on red;
+ * - `external`: the caller decides through `requestSignalPhase` (used for training).
+ * Outside `fixed`, a green lasts until switched or until the phase's maximum green.
+ */
+export type SignalControlMode = "fixed" | "longest_queue" | "external";
+
+export interface SignalPhaseObservation {
+  /** Slow or stopped vehicles in the lanes this phase serves, within detector range. */
+  readonly queued: number;
+  /** All vehicles in those lanes within detector range. */
+  readonly detected: number;
+  /** Seconds since this phase last had green (0 while green). */
+  readonly redSec: number;
+  /** Average share (0..1) of the exit roads' space that is taken. */
+  readonly exitOccupancy: number;
+}
+
+/** What a controller may see at one active signal with at least two phases. */
+export interface SignalObservation {
+  readonly nodeIndex: number;
+  readonly nodeId: string;
+  readonly phaseIndex: number;
+  readonly greenSec: number;
+  /** True when green has lasted at least its minimum, so a switch request would be accepted. */
+  readonly canSwitch: boolean;
+  readonly phases: readonly SignalPhaseObservation[];
+}
+
 export interface SignalRuntimeState {
   readonly nodeIndex: number;
   readonly nodeId: string;
@@ -329,6 +362,8 @@ export interface SimMetrics {
   readonly totalArrived: number;
   /** Trips ended short of their destination because closures left no route (not in `totalArrived`). */
   readonly totalAbandoned: number;
+  /** Vehicles removed after blocking a junction for 60 s with no way out (not in `totalArrived`). */
+  readonly totalTowed: number;
   readonly queuedDemand: number;
   readonly stoppedCount: number;
   readonly avgSpeedMps: number;
@@ -374,4 +409,5 @@ export interface SimOptions {
   readonly enableCurbParking?: boolean;
   readonly enableLocalBehaviors?: boolean;
   readonly jeepneyStopPolicy?: JeepneyStopPolicy;
+  readonly signalControl?: SignalControlMode;
 }

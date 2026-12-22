@@ -1,0 +1,18 @@
+{
+  "name": "@naga/sim-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "rolldown src/runner.ts --file dist/runner.mjs --format esm --platform node",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@naga/sim-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "rolldown": "^1.5.1",
+    "typescript": "^5.9.3"
+  }
+}

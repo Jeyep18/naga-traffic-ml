@@ -716,7 +716,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
 
   const avgSpeedKph = simMetrics ? simMetrics.avgSpeedMps * 3.6 : 0;
   const activeProfile = TIME_OF_DAY_PROFILES[timeOfDay];
-  const lightSpawnRate = Math.max(40, Math.round(activeProfile.defaultSpawnRatePerMin * 0.5));
+  const lightSpawnRate = Math.round(activeProfile.defaultSpawnRatePerMin * 0.5);
   const benchmarkSpawnRate = quality === "low" ? 600 : 1800;
 
   return (
@@ -1430,6 +1430,9 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                 <div className="flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-1 text-[11px] tabular-nums text-muted-foreground">
                   <span>Filtering: {simMetrics?.filteringCount ?? 0}</span>
                   <span>Boarding: {simMetrics?.loadingCount ?? 0}</span>
+                  <span title="Removed after blocking a junction for 60 seconds">
+                    Towed: {simMetrics?.totalTowed ?? 0}
+                  </span>
                   <span>Curb stops: {simMetrics?.parkedObstacleCount ?? 0}</span>
                 </div>
               </div>

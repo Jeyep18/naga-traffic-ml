@@ -467,11 +467,31 @@ describe("TrafficSimulation invariants, continuity & determinism", () => {
     // Stop demand and verify mixed local traffic drains smoothly without permanent box-lock
     const activeBeforeDrain = metrics.activeCount;
     simA.setSpawnRatePerMin(0);
-    for (let t = 0; t < 1600; t++) {
+    for (let t = 0; t < 6000; t++) {
       simA.step();
       if (t % 20 === 0) expect(simA.checkInvariants()).toEqual([]);
     }
-    expect(simA.getMetrics().activeCount).toBeLessThan(activeBeforeDrain * 0.8);
+    // Ten minutes is long enough to tell slow queues from locked ones (49% left before the M5 fix)
+    expect(simA.getMetrics().activeCount).toBeLessThan(activeBeforeDrain * 0.4);
+  });
+
+  it("keeps arrivals steady for 15 minutes at 60 trips/min instead of slowly locking up", () => {
+    const sim = new TrafficSimulation(loadRealNagaNetwork(), {
+      seed: 2,
+      maxVehicles: 1000,
+      spawnRatePerMin: 60,
+      timeOfDay: "morning_rush",
+    });
+    let arrivedAt9Min = 0;
+    for (let t = 1; t <= 9000; t++) {
+      sim.step();
+      if (t % 20 === 0) expect(sim.checkInvariants()).toEqual([]);
+      if (t === 5400) arrivedAt9Min = sim.getMetrics().totalArrived;
+    }
+    const m = sim.getMetrics();
+    // Before the M5 jam fix: 230 arrivals in the last 6 minutes and 256 of 449 vehicles stopped
+    expect(m.totalArrived - arrivedAt9Min).toBeGreaterThan(280);
+    expect(m.stoppedCount).toBeLessThan(m.activeCount * 0.4);
   });
 
   it("clears both competing movements cleanly after a blocked exit reopens (blocked-box clearance)", () => {
