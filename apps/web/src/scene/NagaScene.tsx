@@ -12,13 +12,21 @@ import {
   buildMergedRoadsGeometry,
   buildMergedWaterGeometry,
   buildOneWayArrowsGeometry,
-  buildRoadMarkingsGeometry,
-  paintRoadCongestionColors,
   pickNearestEdge,
 } from "@/scene/geometryBuilders";
+import { createGroundMaterial } from "@/scene/groundMaterial";
 import { RoadRulesLayer } from "@/scene/RoadRulesLayer";
+import {
+  buildRoadSurface,
+  createPlainAsphaltMaterial,
+  createRoadMaterial,
+} from "@/scene/roadSurface";
+import { SceneLighting } from "@/scene/SceneLighting";
+import { SCENE_UNIFORMS } from "@/scene/sceneUniforms";
 import { SignalAssembly } from "@/scene/SignalAssembly";
 import { StationMarkers } from "@/scene/StationMarkers";
+import { StreetScenery } from "@/scene/StreetScenery";
+import { TRAFFIC_TEXTURE_WIDTH, TrafficColorSmoother } from "@/scene/trafficColors";
 import { TrafficLayer } from "@/scene/TrafficLayer";
 import type { InterpolatedPose } from "@/scene/trafficInterpolation";
 import { DEFAULT_LANDMARK, useAppStore } from "@/store/useAppStore";
@@ -28,27 +36,17 @@ const NO_RAYCAST = () => null;
 
 const WORLD_PALETTE = {
   light: {
-    sky: "#f4f2ec",
-    ground: "#ede9df",
-    water: "#93c5fd",
-    buildings: "#ddd7ca",
-    contextRoads: "#d2ccbf",
-    simRoads: "#3e4654",
-    markings: "#7b8596",
-    highlight: "#1d4ed8",
+    water: "#4f6f6a",
+    buildings: "#c9c2b3",
+    highlight: "#ffffff",
     osmSignal: "#0f766e",
     estSignal: "#b45309",
     selectedSignal: "#1d4ed8",
   },
   dark: {
-    sky: "#141a24",
-    ground: "#1a212d",
-    water: "#254e7a",
-    buildings: "#3b485e",
-    contextRoads: "#252f3e",
-    simRoads: "#46546a",
-    markings: "#8192ab",
-    highlight: "#60a5fa",
+    water: "#3d5257",
+    buildings: "#8d8a84",
+    highlight: "#ffffff",
     osmSignal: "#2dd4bf",
     estSignal: "#fbbf24",
     selectedSignal: "#93c5fd",
@@ -144,19 +142,55 @@ function FpsMonitor() {
   return null;
 }
 
+interface TrafficColors {
+  smoother: TrafficColorSmoother;
+  texture: THREE.DataTexture;
+}
+
+/** Ease road colors toward the latest 4 Hz snapshot on every frame. */
+function easeTrafficColors(
+  { smoother, texture }: TrafficColors,
+  congestion: Uint8Array | null,
+  isNew: boolean,
+  junctionEdges: readonly (readonly number[])[],
+  delta: number,
+) {
+  if (isNew) {
+    if (congestion) smoother.setTargets(congestion, junctionEdges);
+    else smoother.clear();
+  }
+  smoother.step(Math.min(delta, 0.1));
+  texture.needsUpdate = true;
+}
+
+function updateViewUniforms(
+  camera: THREE.Camera,
+  elapsed: number,
+  delta: number,
+  showOverlay: boolean,
+) {
+  const u = SCENE_UNIFORMS;
+  u.uOverlay.value += ((showOverlay ? 1 : 0) - u.uOverlay.value) * (1 - Math.exp(-delta / 0.15));
+  u.uTime.value = elapsed;
+  u.uFar.value = THREE.MathUtils.smoothstep(camera.position.y, 60, 620);
+
+  // Moving the near plane out with height keeps depth precise, so thin layers never shimmer.
+  if (camera instanceof THREE.PerspectiveCamera) {
+    const near = Math.min(40, Math.max(0.4, camera.position.y * 0.05));
+    if (Math.abs(near - camera.near) > camera.near * 0.08) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+    }
+  }
+}
+
 interface SceneContentProps {
   bundle: DistrictBundle;
   simFrameRef: RefObject<LiveSimFrameRef>;
-  rendererRef: RefObject<THREE.WebGLRenderer | null>;
   onBuildingsCountChange: (count: number) => void;
 }
 
-function SceneContent({
-  bundle,
-  simFrameRef,
-  rendererRef,
-  onBuildingsCountChange,
-}: SceneContentProps) {
+function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneContentProps) {
   const theme = useAppStore((s) => s.theme);
   const quality = useAppStore((s) => s.quality);
   const cameraMode = useAppStore((s) => s.cameraMode);
@@ -196,7 +230,7 @@ function SceneContent({
     [],
   );
 
-  const { network, buildings, water } = bundle;
+  const { network, buildings, water, scenery } = bundle;
   const minBuildingArea = quality === "low" ? 60 : 0;
 
   const effectiveRuleEdges = useMemo(() => {
@@ -216,8 +250,26 @@ function SceneContent({
     return out;
   }, [network.edges, closedEdgeIds, oneWayOverrideEdgeIds]);
 
-  const roadsBuild = useMemo(() => buildMergedRoadsGeometry(network.edges), [network.edges]);
-  const markingsGeo = useMemo(() => buildRoadMarkingsGeometry(network.edges), [network.edges]);
+  const roadsBuild = useMemo(
+    () => buildRoadSurface(network.edges, network.nodes),
+    [network.edges, network.nodes],
+  );
+  const traffic = useMemo(() => {
+    const smoother = new TrafficColorSmoother(
+      network.edges.length + roadsBuild.junctionEdges.length,
+    );
+    const texture = new THREE.DataTexture(
+      smoother.data,
+      TRAFFIC_TEXTURE_WIDTH,
+      smoother.textureHeight,
+      THREE.RGBAFormat,
+      THREE.FloatType,
+    );
+    texture.needsUpdate = true;
+    return { smoother, texture, material: createRoadMaterial(texture) };
+  }, [network.edges.length, roadsBuild.junctionEdges.length]);
+  const groundMaterial = useMemo(() => createGroundMaterial(), []);
+  const backStreetMaterial = useMemo(() => createPlainAsphaltMaterial(1.12), []);
   const oneWayArrowsGeo = useMemo(
     () => buildOneWayArrowsGeometry(effectiveRuleEdges),
     [effectiveRuleEdges],
@@ -238,10 +290,12 @@ function SceneContent({
     [network.contextRoads],
   );
   const waterGeo = useMemo(() => buildMergedWaterGeometry(water.polygons), [water.polygons]);
-  const buildingBuild = useMemo(
-    () => buildMergedBuildingsGeometry(buildings.buildings, minBuildingArea),
-    [buildings.buildings, minBuildingArea],
-  );
+  const buildingBuild = useMemo(() => {
+    const detailed = new Set(scenery?.buildings.map((b) => b.id));
+    const plain = buildings.buildings.filter((b) => !detailed.has(b.id));
+    const built = buildMergedBuildingsGeometry(plain, minBuildingArea);
+    return { ...built, renderedCount: built.renderedCount + detailed.size };
+  }, [buildings.buildings, scenery, minBuildingArea]);
 
   const selectedEdgeGeo = useMemo(() => {
     if (!selectedEdgeId) return null;
@@ -257,44 +311,23 @@ function SceneContent({
 
   const streetPose = useMemo(() => findStreetViewPose(network.edges), [network.edges]);
 
-  const lastCongestionPaintRef = useRef<{
-    version: number;
-    enabled: boolean;
-    theme: "light" | "dark";
-  }>({ version: -1, enabled: false, theme: "light" });
-
-  // Immediately re-paint road colors when theme, geometry, or congestion toggle changes
-  useEffect(() => {
-    paintRoadCongestionColors(
-      roadsBuild.geometry,
-      roadsBuild.edgeVertexRanges,
-      simFrameRef.current.edgeCongestion,
-      palette.simRoads,
-      theme,
-      showCongestionOverlay,
-    );
-    lastCongestionPaintRef.current = {
-      version: simFrameRef.current.congestionVersion,
-      enabled: showCongestionOverlay,
-      theme,
-    };
-  }, [roadsBuild, simFrameRef, palette.simRoads, theme, showCongestionOverlay]);
+  const lastCongestionVersion = useRef(-1);
 
   useEffect(() => {
     onBuildingsCountChange(buildingBuild.renderedCount);
   }, [buildingBuild.renderedCount, onBuildingsCountChange]);
 
-  // Bake static building shadows once per geometry/quality change instead of every frame.
-  useEffect(() => {
-    const renderer = rendererRef.current;
-    if (!renderer) return;
-    renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.needsUpdate = quality === "normal";
-  }, [rendererRef, quality, buildingBuild.geometry]);
-
   // Dispose merged GPU geometries on rebuild or unmount
   useEffect(() => () => roadsBuild.geometry.dispose(), [roadsBuild.geometry]);
-  useEffect(() => () => markingsGeo.dispose(), [markingsGeo]);
+  useEffect(
+    () => () => {
+      traffic.texture.dispose();
+      traffic.material.dispose();
+    },
+    [traffic],
+  );
+  useEffect(() => () => groundMaterial.dispose(), [groundMaterial]);
+  useEffect(() => () => backStreetMaterial.dispose(), [backStreetMaterial]);
   useEffect(() => () => oneWayArrowsGeo.dispose(), [oneWayArrowsGeo]);
   useEffect(() => () => closedRoadsGeo?.dispose(), [closedRoadsGeo]);
   useEffect(() => () => busCorridorGeo.dispose(), [busCorridorGeo]);
@@ -457,29 +490,12 @@ function SceneContent({
     redoSandboxEdit,
   ]);
 
-  useFrame((_, delta) => {
-    // Refresh live road congestion vertex colors whenever the worker publishes a new 4 Hz snapshot
+  useFrame(({ camera, clock }, delta) => {
     const { edgeCongestion, congestionVersion } = simFrameRef.current;
-    const prevPaint = lastCongestionPaintRef.current;
-    if (
-      congestionVersion !== prevPaint.version ||
-      showCongestionOverlay !== prevPaint.enabled ||
-      theme !== prevPaint.theme
-    ) {
-      paintRoadCongestionColors(
-        roadsBuild.geometry,
-        roadsBuild.edgeVertexRanges,
-        edgeCongestion,
-        palette.simRoads,
-        theme,
-        showCongestionOverlay,
-      );
-      lastCongestionPaintRef.current = {
-        version: congestionVersion,
-        enabled: showCongestionOverlay,
-        theme,
-      };
-    }
+    const isNew = congestionVersion !== lastCongestionVersion.current;
+    lastCongestionVersion.current = congestionVersion;
+    easeTrafficColors(traffic, edgeCongestion, isNew, roadsBuild.junctionEdges, delta);
+    updateViewUniforms(camera, clock.elapsedTime, delta, showCongestionOverlay);
 
     const controls = controlsRef.current;
     if (!controls) return;
@@ -563,29 +579,11 @@ function SceneContent({
 
   return (
     <>
-      <color attach="background" args={[palette.sky]} />
-      <fog attach="fog" args={[palette.sky, 1800, 4600]} />
-
-      <ambientLight intensity={theme === "light" ? 0.62 : 0.72} />
-      <hemisphereLight
-        args={[
-          theme === "light" ? "#ffffff" : "#b6d4fe",
-          theme === "light" ? "#d6cfc0" : "#1f2937",
-          theme === "light" ? 0.45 : 0.48,
-        ]}
-      />
-      <directionalLight
-        position={[900, 1400, 700]}
-        intensity={theme === "light" ? 0.95 : 0.85}
-        castShadow={quality === "normal"}
-        shadow-mapSize={[1024, 1024]}
-        shadow-camera-left={-1800}
-        shadow-camera-right={1800}
-        shadow-camera-top={1800}
-        shadow-camera-bottom={-1800}
-        shadow-camera-near={200}
-        shadow-camera-far={3400}
-        shadow-bias={-0.0005}
+      <SceneLighting
+        theme={theme}
+        quality={quality}
+        controlsRef={controlsRef}
+        sceneryKey={buildingBuild.geometry}
       />
 
       <CameraControls
@@ -605,6 +603,7 @@ function SceneContent({
       <mesh
         position={[centerX, 0, centerZ]}
         rotation={[-Math.PI / 2, 0, 0]}
+        material={groundMaterial}
         receiveShadow={quality === "normal"}
         onPointerDown={(e) => {
           pointerDownPos.current = { x: e.clientX, y: e.clientY };
@@ -619,24 +618,27 @@ function SceneContent({
         }}
       >
         <planeGeometry args={[groundWidth, groundDepth]} />
-        <meshStandardMaterial color={palette.ground} roughness={0.96} metalness={0} />
       </mesh>
 
       {/* Naga River landmark strip */}
       <mesh geometry={waterGeo} raycast={NO_RAYCAST}>
-        <meshStandardMaterial color={palette.water} roughness={0.8} metalness={0.05} />
+        <meshStandardMaterial color={palette.water} roughness={0.12} metalness={0} />
       </mesh>
 
       {/* Outer backdrop subdivision streets */}
       {showContextRoads && (
-        <mesh geometry={contextGeo} raycast={NO_RAYCAST}>
-          <meshStandardMaterial color={palette.contextRoads} roughness={0.95} metalness={0} />
-        </mesh>
+        <mesh
+          geometry={contextGeo}
+          material={backStreetMaterial}
+          receiveShadow={quality === "normal"}
+          raycast={NO_RAYCAST}
+        />
       )}
 
       {/* Drivable simulation roads (single merged mesh with exact triangle-to-edge picking) */}
       <mesh
         geometry={roadsBuild.geometry}
+        material={traffic.material}
         receiveShadow={quality === "normal"}
         onPointerDown={(e) => {
           pointerDownPos.current = { x: e.clientX, y: e.clientY };
@@ -656,20 +658,29 @@ function SceneContent({
           const picked = pickNearestEdge(network.edges, e.point.x, -e.point.z, 22);
           selectEdge(picked ? picked.id : null);
         }}
-      >
-        <meshStandardMaterial color="#ffffff" vertexColors roughness={0.9} metalness={0.04} />
-      </mesh>
+      ></mesh>
 
-      {/* Centerlines and multi-lane dividers */}
-      <mesh geometry={markingsGeo} raycast={NO_RAYCAST}>
-        <meshBasicMaterial color={palette.markings} />
-      </mesh>
+      {/* Detailed buildings and street furniture where scenery data exists */}
+      {scenery && (
+        <StreetScenery
+          scenery={scenery}
+          buildings={buildings.buildings}
+          theme={theme}
+          quality={quality}
+        />
+      )}
 
       {/* Painted one-way directional arrows + roadside No-Entry & Yield signs */}
       {showRoadRules && (
         <>
           <mesh geometry={oneWayArrowsGeo} raycast={NO_RAYCAST}>
-            <meshBasicMaterial color={theme === "light" ? "#e0f2fe" : "#38bdf8"} />
+            <meshStandardMaterial
+              color="#d8d6cf"
+              roughness={0.9}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              polygonOffsetUnits={-1}
+            />
           </mesh>
           <RoadRulesLayer nodes={network.nodes} edges={effectiveRuleEdges} />
         </>
@@ -759,7 +770,6 @@ export function NagaScene({
   onBuildingsCountChange,
 }: NagaSceneProps) {
   const quality = useAppStore((s) => s.quality);
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
 
   return (
     <div className="touch-canvas relative h-full w-full">
@@ -772,9 +782,8 @@ export function NagaScene({
           powerPreference: quality === "low" ? "low-power" : "high-performance",
         }}
         onCreated={({ gl }) => {
-          rendererRef.current = gl;
-          gl.shadowMap.autoUpdate = false;
-          gl.shadowMap.needsUpdate = quality === "normal";
+          gl.toneMapping = THREE.NeutralToneMapping;
+          gl.toneMappingExposure = 0.95;
           gl.domElement.addEventListener(
             "webglcontextlost",
             (event) => {
@@ -788,7 +797,6 @@ export function NagaScene({
         <SceneContent
           bundle={bundle}
           simFrameRef={simFrameRef}
-          rendererRef={rendererRef}
           onBuildingsCountChange={onBuildingsCountChange}
         />
       </Canvas>

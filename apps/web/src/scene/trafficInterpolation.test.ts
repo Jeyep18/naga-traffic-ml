@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import {
   resolveNagaStations,
   TrafficSimulation,
+  VEHICLE_PROFILES,
   VEHICLE_BUFFER_STRIDE,
   VehicleTypeCode,
 } from "@naga/sim-core";
@@ -13,9 +14,7 @@ import { NetworkFileSchema } from "@/data/schemas";
 import {
   buildBusCorridorOverlayGeometry,
   buildClosedRoadsOverlayGeometry,
-  buildMergedRoadsGeometry,
   buildOneWayArrowsGeometry,
-  paintRoadCongestionColors,
 } from "@/scene/geometryBuilders";
 import {
   buildNoEntrySignGeometry,
@@ -28,7 +27,7 @@ import {
   computeSignalPlacements,
 } from "@/scene/SignalAssembly";
 import { type InterpolatedPose, TrafficSnapshotInterpolator } from "@/scene/trafficInterpolation";
-import { buildParkedCarGeometry, buildVehicleGeometryForClass } from "@/scene/vehicleModels";
+import { buildVehicleGeometry, DETAIL_LEVELS } from "@/scene/vehicleModels";
 import { useAppStore } from "@/store/useAppStore";
 import type { WorkerToMainMessage } from "@/worker/simProtocol";
 import { applyWorkerMessage, type LiveSimFrameRef } from "@/worker/useSimulationWorker";
@@ -295,32 +294,35 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     hwGeo.dispose();
   });
 
-  it("builds valid vertex-colored 3D maquette meshes for all 6 Naga vehicle classes and parked cars (M4)", () => {
-    const classes: VehicleTypeCode[] = [
+  it("builds every vehicle class to its simulated size at every detail level", () => {
+    for (const cls of [
       VehicleTypeCode.Car,
       VehicleTypeCode.Motorcycle,
       VehicleTypeCode.Jeepney,
       VehicleTypeCode.Tricycle,
       VehicleTypeCode.ETrike,
       VehicleTypeCode.Bus,
-    ];
-
-    for (const cls of classes) {
-      const geo = buildVehicleGeometryForClass(cls);
-      const pos = geo.getAttribute("position");
-      const norm = geo.getAttribute("normal");
-      const col = geo.getAttribute("color");
-      expect(pos.count).toBeGreaterThanOrEqual(36);
-      expect(norm.count).toBe(pos.count);
-      expect(col.count).toBe(pos.count);
-      geo.dispose();
-    }
-
-    for (const momentary of [false, true]) {
-      const parked = buildParkedCarGeometry(momentary);
-      expect(parked.getAttribute("position").count).toBeGreaterThanOrEqual(36);
-      expect(parked.getAttribute("color").count).toBe(parked.getAttribute("position").count);
-      parked.dispose();
+    ]) {
+      const profile = VEHICLE_PROFILES[cls];
+      let previousCount = Infinity;
+      for (const detail of DETAIL_LEVELS) {
+        const geo = buildVehicleGeometry(cls, detail);
+        const count = geo.getAttribute("position").count;
+        expect(count).toBeLessThan(previousCount);
+        previousCount = count;
+        geo.computeBoundingBox();
+        const size = geo.boundingBox?.getSize(new THREE.Vector3()) ?? new THREE.Vector3();
+        const label = `class ${cls} detail ${detail}`;
+        // Never larger than the footprint the simulation keeps clear, and never visibly smaller.
+        expect(size.x, `${label} length`).toBeLessThanOrEqual(profile.lengthM + 0.02);
+        expect(size.z, `${label} width`).toBeLessThanOrEqual(profile.widthM + 0.02);
+        // The far model drops handlebars and wheels, which are under a pixel at that distance.
+        if (detail < 2) {
+          expect(size.x, `${label} length`).toBeGreaterThan(profile.lengthM * 0.92);
+          expect(size.z, `${label} width`).toBeGreaterThan(profile.widthM * 0.85);
+        }
+        geo.dispose();
+      }
     }
   });
 
@@ -430,28 +432,6 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     expect(minTriY).toBeCloseTo(2.55 - 0.62, 2);
     expect(maxTriY).toBeCloseTo(2.55 + 0.31, 2);
     yieldGeo.dispose();
-
-    // Verify dynamic live road congestion vertex coloring (empty vs free vs jammed)
-    const roads = buildMergedRoadsGeometry(parsed.edges.slice(0, 4));
-    expect(roads.edgeVertexRanges.length).toBe(4);
-    const congestion = new Uint8Array([0, 40, 140, 240]);
-    paintRoadCongestionColors(
-      roads.geometry,
-      roads.edgeVertexRanges,
-      congestion,
-      "#46546a",
-      "dark",
-      true,
-    );
-    const colAttr = roads.geometry.getAttribute("color") as THREE.BufferAttribute;
-    const r0 = roads.edgeVertexRanges[0];
-    const r3 = roads.edgeVertexRanges[3];
-    expect(r0 && r3).toBeTruthy();
-    if (r0 && r3) {
-      // Edge 3 (jammed crimson #f43f5e) must have much higher red channel than Edge 0 (neutral asphalt)
-      expect(colAttr.getX(r3.startVertex)).toBeGreaterThan(colAttr.getX(r0.startVertex) + 0.4);
-    }
-    roads.geometry.dispose();
   });
 
   it("supports M3 sandbox edits, undo/redo history, closed-road overlay geometry, and baseline comparison dispatch", () => {

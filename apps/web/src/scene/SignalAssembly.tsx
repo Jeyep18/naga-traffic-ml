@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 import type { EdgeData, NodeData } from "@/data/schemas";
+import { SCENE_UNIFORMS } from "@/scene/sceneUniforms";
 import type { LiveSimFrameRef } from "@/worker/useSimulationWorker";
 
 export interface SignalPlacement {
@@ -17,6 +18,12 @@ export interface SignalPlacement {
 }
 
 export const SIGNAL_BASE_RADIUS_M = 0.7;
+
+const HEAD_X = 3.9;
+const HEAD_Y = 5.3;
+/** Red, yellow, green lens heights (m). */
+const LENS_YS = [HEAD_Y + 0.36, HEAD_Y, HEAD_Y - 0.36] as const;
+const CAP_Y = 6.6;
 
 function pointToSegmentDist2D(
   px: number,
@@ -240,37 +247,44 @@ function mergeNonIndexedGeometries(parts: readonly THREE.BufferGeometry[]): THRE
 export function buildTrafficLightHardwareGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
 
-  // 1. Vertical octagonal pole (y = 0.8..6.3 m)
-  const pole = new THREE.CylinderGeometry(0.16, 0.22, 5.6, 8);
-  pole.translate(0, 3.6, 0);
+  // Tapered steel pole with a base plate
+  const pole = new THREE.CylinderGeometry(0.09, 0.14, 6.2, 12);
+  pole.translate(0, 3.1, 0);
   parts.push(pole);
+  const plate = new THREE.CylinderGeometry(0.3, 0.32, 0.12, 12);
+  plate.translate(0, 0.06, 0);
+  parts.push(plate);
 
-  // 2. Cantilever mast arm reaching +X (x = 0..4.2 m, y = 6.15 m)
-  const arm = new THREE.BoxGeometry(4.3, 0.22, 0.22);
-  arm.translate(2.05, 6.15, 0);
+  // Mast arm over the road, thinner toward the tip, with one brace
+  const arm = new THREE.CylinderGeometry(0.05, 0.08, 4.1, 10);
+  arm.rotateZ(-Math.PI / 2);
+  arm.translate(2.0, 6.12, 0);
   parts.push(arm);
-
-  // 3. Diagonal corner gusset brace connecting pole to arm
-  const brace = new THREE.BoxGeometry(1.1, 0.14, 0.14);
-  brace.rotateZ(0.72);
-  brace.translate(0.45, 5.68, 0);
+  const brace = new THREE.CylinderGeometry(0.03, 0.03, 1.15, 6);
+  brace.rotateZ(-0.85);
+  brace.translate(0.45, 5.76, 0);
   parts.push(brace);
 
-  // 4. Signal head vertical dark box suspended at arm tip (x = 4.0 m, y = 4.6..6.7 m)
-  const head = new THREE.BoxGeometry(0.86, 2.2, 0.72);
-  head.translate(4.0, 5.62, 0);
+  // Three 300 mm lenses in a slim head on a backing board
+  const head = new THREE.BoxGeometry(0.38, 1.16, 0.24);
+  head.translate(HEAD_X, HEAD_Y, 0);
   parts.push(head);
+  const board = new THREE.BoxGeometry(0.66, 1.44, 0.03);
+  board.translate(HEAD_X, HEAD_Y, 0);
+  parts.push(board);
+  const bracket = new THREE.BoxGeometry(0.07, 0.24, 0.07);
+  bracket.translate(HEAD_X, 6.0, 0);
+  parts.push(bracket);
 
-  // 5. Three visor hoods on both -Z (facing oncoming traffic) and +Z (back visibility)
-  const lensYs = [6.28, 5.62, 4.96];
-  for (const ly of lensYs) {
-    const visorFront = new THREE.BoxGeometry(0.68, 0.1, 0.34);
-    visorFront.translate(4.0, ly + 0.3, -0.48);
-    parts.push(visorFront);
-
-    const visorBack = new THREE.BoxGeometry(0.68, 0.1, 0.34);
-    visorBack.translate(4.0, ly + 0.3, 0.48);
-    parts.push(visorBack);
+  // Curved hoods on both faces
+  for (const ly of LENS_YS) {
+    for (const side of [-1, 1]) {
+      const hood = new THREE.CylinderGeometry(0.17, 0.17, 0.22, 12, 1, true, 0, Math.PI);
+      hood.rotateY(-Math.PI / 2);
+      hood.rotateX(Math.PI / 2);
+      hood.translate(HEAD_X, ly, side * 0.23);
+      parts.push(hood);
+    }
   }
 
   return mergeNonIndexedGeometries(parts);
@@ -278,10 +292,28 @@ export function buildTrafficLightHardwareGeometry(): THREE.BufferGeometry {
 
 /** Builds a double-sided circular signal lens protruding cleanly on both -Z and +Z faces. */
 function buildLensGeometry(yCenter: number): THREE.BufferGeometry {
-  const cyl = new THREE.CylinderGeometry(0.26, 0.26, 0.84, 12);
+  const cyl = new THREE.CylinderGeometry(0.14, 0.14, 0.27, 20);
   cyl.rotateX(Math.PI / 2);
-  cyl.translate(4.0, yCenter, 0);
+  cyl.translate(HEAD_X, yCenter, 0);
   return cyl;
+}
+
+/** Overview marker above the head: absent at street level, growing as the camera climbs. */
+function createCapMaterial(): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial();
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFar = SCENE_UNIFORMS.uFar;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uFar;")
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vec3 capCenter = vec3(${HEAD_X.toFixed(1)}, ${CAP_Y.toFixed(1)}, 0.0);
+transformed = capCenter + (transformed - capCenter) * smoothstep(0.03, 0.3, uFar) * mix(1.0, 5.0, uFar);`,
+      );
+  };
+  mat.customProgramCacheKey = () => "signal-cap";
+  return mat;
 }
 
 const LENS_COLORS = {
@@ -308,9 +340,9 @@ export interface SignalAssemblyProps {
 }
 
 /**
- * Renders all signalized Naga intersections as realistic maquette cantilever traffic lights:
- * - Pole base plinth tinted by OSM vs Estimated provenance (or blue when selected)
- * - Dark matte pole, cantilever arm, and 3-light signal box with visors
+ * Renders all signalized Naga intersections as mast-arm traffic lights:
+ * - Band on the pole tinted by OSM vs Estimated provenance (or blue when selected)
+ * - Steel pole, mast arm and 3-light head at real size (300 mm lenses)
  * - Separate Red (top), Yellow (middle), and Green (bottom) glowing lenses updated at 10 Hz
  */
 export function SignalAssembly({
@@ -341,17 +373,16 @@ export function SignalAssembly({
 
   const hardwareGeo = useMemo(() => buildTrafficLightHardwareGeometry(), []);
   const baseGeo = useMemo(() => {
-    const g = new THREE.CylinderGeometry(0.55, 0.7, 0.95, 8);
-    g.translate(0, 0.475, 0);
+    const g = new THREE.CylinderGeometry(0.15, 0.155, 0.4, 12);
+    g.translate(0, 1.5, 0);
     return g;
   }, []);
-  const redLensGeo = useMemo(() => buildLensGeometry(6.28), []);
-  const yellowLensGeo = useMemo(() => buildLensGeometry(5.62), []);
-  const greenLensGeo = useMemo(() => buildLensGeometry(4.96), []);
-  // Sleek top status cap on the signal head so phases stay crisp even from 740 m Overview
+  const redLensGeo = useMemo(() => buildLensGeometry(LENS_YS[0]), []);
+  const yellowLensGeo = useMemo(() => buildLensGeometry(LENS_YS[1]), []);
+  const greenLensGeo = useMemo(() => buildLensGeometry(LENS_YS[2]), []);
   const crownGeo = useMemo(() => {
-    const g = new THREE.CylinderGeometry(0.68, 0.68, 0.24, 12);
-    g.translate(4.0, 6.84, 0);
+    const g = new THREE.CylinderGeometry(0.7, 0.7, 0.24, 20);
+    g.translate(HEAD_X, CAP_Y, 0);
     return g;
   }, []);
 
@@ -361,6 +392,8 @@ export function SignalAssembly({
   useEffect(() => () => yellowLensGeo.dispose(), [yellowLensGeo]);
   useEffect(() => () => greenLensGeo.dispose(), [greenLensGeo]);
   useEffect(() => () => crownGeo.dispose(), [crownGeo]);
+  const capMaterial = useMemo(() => createCapMaterial(), []);
+  useEffect(() => () => capMaterial.dispose(), [capMaterial]);
 
   useEffect(() => {
     const base = baseRef.current;
@@ -379,7 +412,7 @@ export function SignalAssembly({
     const posVec = new THREE.Vector3();
     const color = new THREE.Color();
 
-    const poleNormalColor = theme === "light" ? "#2b3340" : "#3a4556";
+    const poleNormalColor = theme === "light" ? "#4a4f52" : "#5a6168";
 
     for (let i = 0; i < placements.length; i++) {
       const p = placements[i];
@@ -459,7 +492,7 @@ export function SignalAssembly({
 
       red.setColorAt(i, isRed ? LENS_COLORS.redOn : LENS_COLORS.redOff);
       yel.setColorAt(i, isYellow ? LENS_COLORS.yellowOn : LENS_COLORS.yellowOff);
-      grn.setColorAt(i, isGreen ? activeGreen : LENS_COLORS.greenOff);
+      grn.setColorAt(i, isGreen ? LENS_COLORS.greenP1On : LENS_COLORS.greenOff);
       crown.setColorAt(
         i,
         isGreen ? activeGreen : isYellow ? LENS_COLORS.yellowOn : LENS_COLORS.redOn,
@@ -491,7 +524,7 @@ export function SignalAssembly({
 
   return (
     <>
-      {/* Provenance base collar (OSM teal vs Estimated amber) */}
+      {/* Provenance band (OSM teal vs Estimated amber) */}
       <instancedMesh
         ref={baseRef}
         args={[baseGeo, undefined, count]}
@@ -542,12 +575,10 @@ export function SignalAssembly({
       {/* Top status cap so signal phases remain legible from high overview altitudes */}
       <instancedMesh
         ref={crownRef}
-        args={[crownGeo, undefined, count]}
+        args={[crownGeo, capMaterial, count]}
         onPointerDown={handlePointerDown}
         onClick={handleClick}
-      >
-        <meshBasicMaterial color="#ffffff" />
-      </instancedMesh>
+      />
     </>
   );
 }

@@ -172,6 +172,65 @@ export const WaterFileSchema = z.object({
   polygons: z.array(WaterPolygonSchema),
 });
 
+const PolygonShapeSchema = z.object({
+  outer: z.array(Point2DSchema).min(3),
+  holes: z.array(z.array(Point2DSchema).min(3)),
+});
+
+export const SceneryBuildingSchema = z.object({
+  id: z.string(),
+  kind: z.enum([
+    "house",
+    "shophouse",
+    "office",
+    "mall",
+    "church",
+    "school",
+    "warehouse",
+    "shed",
+    "arena",
+  ]),
+  name: z.string().nullable(),
+  heightM: z.number().gt(1.5).lte(120.0),
+  heightBasis: z.enum(["osm", "levels", "open-buildings", "area"]),
+  streetWalls: z.array(z.number().int().min(0)),
+  /** Free space between the walls and the road. */
+  clearanceM: z.number().min(0),
+});
+
+/** Visual-only street scenery. The simulation never reads it. */
+export const SceneryFileSchema = z.object({
+  version: z.literal(1),
+  districtId: z.string().min(1),
+  bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+  heightSource: z.string(),
+  asphalt: z.array(PolygonShapeSchema),
+  sidewalks: z.array(PolygonShapeSchema),
+  paved: z.array(PolygonShapeSchema),
+  parking: z.array(PolygonShapeSchema),
+  /** Bay corner x and y, then the unit direction the bay runs in. */
+  bays: z.array(z.tuple([z.number(), z.number(), z.number(), z.number()])),
+  /** Citywide footprints cut back to the curb, by building id. Empty = nothing left to draw. */
+  trims: z.record(z.string(), z.array(z.array(Point2DSchema).min(3))),
+  buildings: z.array(SceneryBuildingSchema),
+  trees: z.array(
+    z.object({ x: z.number(), y: z.number(), size: z.number(), source: ProvenanceSchema }),
+  ),
+  poles: z.array(
+    z.object({
+      x: z.number(),
+      y: z.number(),
+      ux: z.number(),
+      uy: z.number(),
+      lamp: z.boolean(),
+    }),
+  ),
+  wires: z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])),
+});
+
+export type PolygonShape = z.infer<typeof PolygonShapeSchema>;
+export type SceneryBuilding = z.infer<typeof SceneryBuildingSchema>;
+export type SceneryFile = z.infer<typeof SceneryFileSchema>;
 export type Point2D = z.infer<typeof Point2DSchema>;
 export type NodeData = z.infer<typeof NodeDataSchema>;
 export type EdgeData = z.infer<typeof EdgeDataSchema>;
@@ -186,12 +245,25 @@ export interface DistrictBundle {
   network: NetworkFile;
   buildings: BuildingsFile;
   water: WaterFile;
+  /** Null when the scenery file is missing or invalid; the plain map still works. */
+  scenery: SceneryFile | null;
+}
+
+/** Swap in the footprints that were cut back to the curb, so no building is drawn on a road. */
+function applyTrims(file: BuildingsFile, scenery: SceneryFile | null): BuildingsFile {
+  if (!scenery) return file;
+  const buildings = file.buildings.flatMap((b) => {
+    const parts = scenery.trims[b.id];
+    return parts ? parts.map((footprint) => ({ ...b, footprint })) : [b];
+  });
+  return { ...file, buildings };
 }
 
 export function validateDistrictBundle(
   netRaw: unknown,
   bldRaw: unknown,
   watRaw: unknown,
+  sceneryRaw?: unknown,
 ): DistrictBundle {
   const network = NetworkFileSchema.parse(netRaw);
   const buildings = BuildingsFileSchema.parse(bldRaw);
@@ -203,11 +275,18 @@ export function validateDistrictBundle(
     );
   }
 
-  return { network, buildings, water };
+  const parsed = SceneryFileSchema.safeParse(sceneryRaw);
+  if (sceneryRaw && !parsed.success) {
+    console.warn("scenery.json does not match this app version; showing the plain map.");
+  }
+  const scenery = parsed.success && parsed.data.districtId === network.districtId ? parsed.data : null;
+
+  return { network, buildings: applyTrims(buildings, scenery), water, scenery };
 }
 
+/** Rechecks with the server each time, so a cached file never meets a newer app version. */
 async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, { signal, cache: "no-cache" });
   if (!response.ok) {
     throw new Error(`Failed to fetch ${url} (HTTP ${response.status})`);
   }
@@ -218,11 +297,13 @@ export async function loadDistrictBundle(
   basePath = "/data/naga-centro-magsaysay",
   signal?: AbortSignal,
 ): Promise<DistrictBundle> {
-  const [netRaw, bldRaw, watRaw] = await Promise.all([
+  const [netRaw, bldRaw, watRaw, sceneryRaw] = await Promise.all([
     fetchJson(`${basePath}/network.json`, signal),
     fetchJson(`${basePath}/buildings.json`, signal),
     fetchJson(`${basePath}/water.json`, signal),
+    // Scenery only changes looks, so a failed load must not block the simulation.
+    fetchJson(`${basePath}/scenery.json`, signal).catch(() => null),
   ]);
 
-  return validateDistrictBundle(netRaw, bldRaw, watRaw);
+  return validateDistrictBundle(netRaw, bldRaw, watRaw, sceneryRaw);
 }

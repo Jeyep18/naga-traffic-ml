@@ -49,6 +49,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import type { DistrictBundle, EdgeData, NodeData } from "@/data/schemas";
 import { cn } from "@/lib/utils";
+import { TRAFFIC_RAMP } from "@/scene/trafficColors";
 import {
   deriveSignalControlFromEdits,
   NAGA_LANDMARKS,
@@ -56,6 +57,10 @@ import {
   SIM_SPEEDS,
   useAppStore,
 } from "@/store/useAppStore";
+
+const TRAFFIC_LEGEND_STYLE = {
+  background: `linear-gradient(to right, ${TRAFFIC_RAMP.map((s) => s.hex).join(", ")})`,
+};
 
 interface HudOverlayProps {
   bundle: DistrictBundle;
@@ -1527,19 +1532,11 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
                     {showCongestionOverlay ? "On" : "Off"}
                   </Badge>
                 </Button>
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
-                  <span className="inline-flex items-center gap-1">
-                    <span className="size-2 rounded-full bg-[#14b8a6]" /> Free
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="size-2 rounded-full bg-[#f59e0b]" /> Moderate
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="size-2 rounded-full bg-[#fb923c]" /> Heavy
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="size-2 rounded-full bg-[#f43f5e]" /> Jam
-                  </span>
+                <div aria-hidden="true" className="h-2 rounded-full" style={TRAFFIC_LEGEND_STYLE} />
+                <div className="flex justify-between text-[11px] text-muted-foreground">
+                  {TRAFFIC_RAMP.map((stop) => (
+                    <span key={stop.label}>{stop.label}</span>
+                  ))}
                 </div>
               </div>
 
@@ -1772,6 +1769,16 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
           >
             © OpenStreetMap contributors (ODbL)
           </a>
+          {bundle.scenery && (
+            <a
+              href="https://sites.research.google/gr/open-buildings/temporal/"
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-2 hover:text-primary"
+            >
+              Estimated heights: Google Open Buildings (CC BY 4.0)
+            </a>
+          )}
         </div>
       </footer>
     </div>

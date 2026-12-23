@@ -10,6 +10,7 @@ export const ALLOWED_DATA_FILES = new Set<string>([
   "naga-centro-magsaysay/network.json",
   "naga-centro-magsaysay/buildings.json",
   "naga-centro-magsaysay/water.json",
+  "naga-centro-magsaysay/scenery.json",
 ]);
 
 /**
@@ -66,7 +67,7 @@ function serveRepoDataPlugin(): Plugin {
     }
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("Cache-Control", "no-cache");
     res.end(fs.readFileSync(resolved));
   };
 

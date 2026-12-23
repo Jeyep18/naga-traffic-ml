@@ -7,6 +7,9 @@ This directory holds preprocessed map data for **Naga City (Centro, Panganiban D
   - `network.json` — simplified strongly-connected simulation road graph (local projected meters centered at Plaza Quezon, `EPSG:32651`), precomputed polyline unit vectors, explicit lane-to-lane turn movements, conflict pairs, OSM and estimated signal phases, outer backdrop subdivision roads, and snapped POIs.
   - `buildings.json` — simplified building footprints in local meters with OSM or estimated heights and footprint areas (used by low-quality mode culling).
   - `water.json` — flat Naga River landmark polygons.
+  - `scenery.json` — looks only, never read by the simulation: road surface, sidewalks, building types and heights, trees, poles and car parks. It currently covers one sample block around SM City Naga. It also holds citywide `trims`: building footprints cut back to the curb where the drawn road is wider than the gap mapped in OSM (`buildings.json` keeps the original shapes). Trees, poles, sidewalks, building types and the mall car park are estimates.
+- **Building heights:** [Google Open Buildings 2.5D Temporal](https://sites.research.google/gr/open-buildings/temporal/) (2023), CC BY 4.0. These are estimates from satellite images. OpenStreetMap heights and floor counts are used first.
+- **Textures in `apps/web/src/assets/textures/`:** [ambientCG](https://ambientcg.com/) Asphalt031, Concrete034, Grass004 and Ground037, CC0.
 
 ## How to regenerate
 
@@ -27,3 +30,10 @@ This directory holds preprocessed map data for **Naga City (Centro, Panganiban D
    ```
 
 To rebuild JSON files without re-clipping the PBF, omit `--reclip`.
+
+3. Rebuild the street scenery. This reads the files above and does not change them. The height download is needed once:
+
+   ```powershell
+   uv run --with numpy --with rasterio python -m naga_pipeline.heights
+   uv run --with numpy python -m naga_pipeline.scenery
+   ```
