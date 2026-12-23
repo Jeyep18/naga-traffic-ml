@@ -5,10 +5,11 @@ import {
   type VehicleInspectInfo,
 } from "@naga/sim-core";
 import { ArrowLeftRight, Ban, Car, Crosshair, Minus, Plus, X } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { SIGNAL_CONTROL_LABELS } from "@/components/hud/labels";
-import { Disclosure, RuleParts } from "@/components/hud/explain";
-import { Fact } from "@/components/hud/parts";
+import { ActionNotes } from "@/components/hud/explain";
+import { Fact, SwitchRow } from "@/components/hud/parts";
 import { useGuideRing } from "@/components/hud/Tutorial";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,8 +18,8 @@ import {
   CLOSE_ROAD_GUIDE,
   GREEN_TIME_GUIDE,
   ONE_WAY_GUIDE,
-  type RuleGuide,
   SIGNAL_OFF_GUIDE,
+  SMART_LIGHT_GUIDE,
 } from "@/guide/ruleGuide";
 import { cn } from "@/lib/utils";
 import type { SignalControlChoice } from "@/store/useAppStore";
@@ -40,21 +41,6 @@ function ProvenanceBadge({ source }: { source: "osm" | "estimated" }) {
     >
       Estimated
     </Badge>
-  );
-}
-
-/** Explains the buttons of a card in one place, so the card itself stays short. */
-function ActionNotes({ notes }: { notes: readonly (readonly [string, RuleGuide])[] }) {
-  return (
-    <Disclosure label="What do these changes do?">
-      {notes.map(([name, guide]) => (
-        <div key={name} className="mb-2 border-t border-border/60 pt-2">
-          <h3 className="text-sm font-semibold">{name}</h3>
-          <p className="mb-2 text-xs text-pretty text-muted-foreground">{guide.what}</p>
-          <RuleParts guide={guide} />
-        </div>
-      ))}
-    </Disclosure>
   );
 }
 
@@ -166,6 +152,7 @@ export function SelectedRoadCard({
   onToggleOneWay,
   onRestoreReverseOneWay,
   onClear,
+  children,
 }: {
   edge: EdgeData;
   hasStation: boolean;
@@ -177,6 +164,8 @@ export function SelectedRoadCard({
   onToggleOneWay: () => void;
   onRestoreReverseOneWay: () => void;
   onClear: () => void;
+  /** Lights and crosswalks. */
+  children?: ReactNode;
 }) {
   const speedKph = Math.round(edge.maxSpeedMps * 3.6);
   const busAllowed = isBusCorridorEdge(edge);
@@ -275,6 +264,7 @@ export function SelectedRoadCard({
           }
         />
       </div>
+      {children}
 
       <dl>
         <Fact
@@ -309,18 +299,28 @@ export function SelectedSignalCard({
   effectiveGreenSecs,
   signalControl,
   isDisabled,
+  isNew,
+  isSmart,
   onSetPhaseGreen,
   onToggleEnabled,
+  onToggleSmart,
   onClear,
+  children,
 }: {
   node: NodeData;
   liveState: SignalRuntimeState | null;
   effectiveGreenSecs: readonly number[];
   signalControl: SignalControlChoice;
   isDisabled: boolean;
+  /** Added here, not on the map. */
+  isNew: boolean;
+  isSmart: boolean;
   onSetPhaseGreen: (phaseIndex: number, nextGreenSec: number, defaultGreenSec: number) => void;
   onToggleEnabled: () => void;
+  onToggleSmart: () => void;
   onClear: () => void;
+  /** Moving the light. */
+  children?: ReactNode;
 }) {
   const phases = node.signalConfig?.phases ?? [];
   const activePhase = liveState ? phases[liveState.phaseIndex] : undefined;
@@ -334,7 +334,8 @@ export function SelectedSignalCard({
           ? "All-Red"
           : null;
   // Signals with one phase have nothing to choose, so they always run their set times
-  const isAdaptive = signalControl !== "fixed" && phases.length > 1;
+  const cityAdaptive = signalControl !== "fixed" && phases.length > 1;
+  const isAdaptive = cityAdaptive || isSmart;
   const hasTimingEdit = phases.some(
     (p, idx) => (effectiveGreenSecs[idx] ?? p.greenSec) !== p.greenSec,
   );
@@ -346,7 +347,9 @@ export function SelectedSignalCard({
           <div className="flex flex-wrap items-center gap-1.5">
             <p className="text-sm font-semibold">Traffic signal {node.id}</p>
             <ProvenanceBadge source={node.controlSource} />
-            {(isDisabled || hasTimingEdit) && <Badge variant="default">Edited</Badge>}
+            {(isNew || isSmart || isDisabled || hasTimingEdit) && (
+              <Badge variant="default">Edited</Badge>
+            )}
           </div>
           <p className="text-xs text-muted-foreground">
             {node.movements.length} turn movements · {phases.length} phases
@@ -387,7 +390,7 @@ export function SelectedSignalCard({
             <span>Green duration (live edit)</span>
             <ProvenanceBadge source={node.signalConfig?.timingSource ?? "estimated"} />
           </div>
-          {isAdaptive && (
+          {cityAdaptive && (
             <p className="text-xs text-muted-foreground">
               {SIGNAL_CONTROL_LABELS[signalControl]} sets the green time now. These times apply
               again with Fixed.
@@ -449,17 +452,31 @@ export function SelectedSignalCard({
         </div>
       )}
 
+      {phases.length > 1 && !cityAdaptive && !isDisabled && (
+        <SwitchRow
+          label="Smart light"
+          hint="Follows the longest queue instead of set times"
+          checked={isSmart}
+          onChange={onToggleSmart}
+        />
+      )}
       <Button
         variant={isDisabled ? "default" : "outline"}
         onClick={onToggleEnabled}
         className="min-h-11 w-full text-xs font-medium"
       >
         <Ban data-icon="inline-start" aria-hidden="true" />
-        {isDisabled ? "Turn signal back on" : "Turn off signal (drivers yield)"}
+        {isNew
+          ? "Remove this light"
+          : isDisabled
+            ? "Turn signal back on"
+            : "Turn off signal (drivers yield)"}
       </Button>
+      {children}
       <ActionNotes
         notes={[
           ["Green time", GREEN_TIME_GUIDE],
+          ["Smart light", SMART_LIGHT_GUIDE],
           ["Turn off signal", SIGNAL_OFF_GUIDE],
         ]}
       />

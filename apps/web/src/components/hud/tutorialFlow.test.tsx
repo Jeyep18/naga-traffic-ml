@@ -24,6 +24,7 @@ function sample(avgTimeOnRoadSec: number): BaselineComparisonSample {
     totalAbandoned: 0,
     totalTowed: 0,
     activeCount: 200,
+    areaDelay: null,
   };
 }
 

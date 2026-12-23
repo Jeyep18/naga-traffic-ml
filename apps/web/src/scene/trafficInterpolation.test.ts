@@ -538,6 +538,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
           totalAbandoned: 0,
           totalTowed: 0,
           activeCount: 112,
+          areaDelay: null,
         },
         series: [
           {

@@ -1,4 +1,5 @@
 import {
+  buildKey,
   type JeepneyStopPolicy,
   type NagaStandbyStation,
   type StreetPaint,
@@ -11,6 +12,7 @@ import {
 } from "@naga/sim-core";
 import { create } from "zustand";
 
+import { type Tour, tourArea, TOUR_RUN_SEC } from "@/guide/suggestions";
 import { TUTORIAL_PLACE } from "@/guide/tutorialPlace";
 import { followTutorial, TUTORIAL_STEPS, type TutorialStep } from "@/guide/tutorial";
 import type { BaselineComparisonSnapshot, SimSpeed } from "@/worker/simProtocol";
@@ -128,6 +130,12 @@ function editTargetKey(edit: ScenarioEdit): string {
       return `set_signal_timing:${edit.nodeId}:${edit.phaseIndex}`;
     case "toggle_signal":
       return `toggle_signal:${edit.nodeId}`;
+    case "set_smart_light":
+      return `set_smart_light:${edit.nodeId}`;
+    case "add_signal":
+      return `add_signal:${edit.nodeId}`;
+    case "set_crosswalk":
+      return `set_crosswalk:${edit.siteId}`;
     case "set_signal_control":
       return "set_signal_control";
     case "set_jeepney_stops":
@@ -234,6 +242,8 @@ interface AppState {
   baselineComparison: BaselineComparisonSnapshot | null;
   /** Null when the newcomer tutorial is closed. */
   tutorialStep: TutorialStep | null;
+  /** Null when the AI suggestions are closed. */
+  tour: Tour | null;
 
   setTheme: (theme: ThemeMode) => void;
   setQuality: (quality: QualityMode) => void;
@@ -287,6 +297,11 @@ interface AppState {
     defaultGreenSec: number,
   ) => void;
   toggleSignalEnabled: (nodeId: string) => void;
+  toggleSmartLight: (nodeId: string) => void;
+  /** Adds a light, or removes one that was added here. */
+  toggleNewSignal: (nodeId: string) => void;
+  moveSignal: (fromNodeId: string, toNodeId: string) => void;
+  setCrosswalk: (siteId: string, marked: boolean) => void;
   setSignalControl: (control: SignalControlChoice) => void;
   setJeepneyStopPolicy: (policy: JeepneyStopPolicy) => void;
   removeSandboxEditAt: (index: number) => void;
@@ -300,6 +315,15 @@ interface AppState {
   /** Moves the tutorial along after the person did, or undid, what a step asks for. */
   syncTutorial: (trafficMenuOpened?: boolean) => void;
   closeTutorial: () => void;
+  openSuggestions: () => void;
+  startTour: (nodeId: string) => void;
+  /** Applies the AI's changes and replays the same traffic with them. */
+  watchAiFix: () => void;
+  tryOwnFix: () => void;
+  testOwnFix: () => void;
+  /** Moves a tour on to its result once the test has run long enough. */
+  syncTour: () => void;
+  closeTour: () => void;
 }
 
 function readStorage(key: string): string | null {
@@ -417,6 +441,22 @@ function enterTutorialStep(s: AppState, step: TutorialStep): Partial<AppState> {
   }
 }
 
+/** New lights and crosswalks change the streets themselves, so the day starts again. */
+function rebuildFields(s: AppState, nextEdits: readonly ScenarioEdit[]): Partial<AppState> {
+  if (buildKey(nextEdits) === buildKey(s.sandboxEdits)) return {};
+  return { ...restartFields(s), simRunning: s.simRunning };
+}
+
+/** Same traffic every time, so the AI's result and the person's can be compared. */
+function tourTraffic(s: AppState): Partial<AppState> {
+  return {
+    ...restartFields(s),
+    timeOfDay: DEFAULT_TIME_OF_DAY,
+    theme: "light",
+    spawnRatePerMin: DEFAULT_SPAWN_RATE_PER_MIN,
+  };
+}
+
 const DEFAULT_PRESET = DEFAULT_LANDMARK;
 const initialQuality = detectInitialQuality();
 
@@ -428,6 +468,7 @@ function commitSandboxEdits(s: AppState, nextEdits: ScenarioEdit[]): Partial<App
     enableCurbParking: deriveCurbParkingFromEdits(nextEdits),
     jeepneyStopPolicy: deriveJeepneyStopPolicyFromEdits(nextEdits),
     ...(nextEdits.length === 0 ? { baselineComparison: null } : {}),
+    ...rebuildFields(s, nextEdits),
   };
 }
 
@@ -477,6 +518,7 @@ export const useAppStore = create<AppState>((set) => ({
   signalTimings: {},
   baselineComparison: null,
   tutorialStep: detectInitialTutorialStep(),
+  tour: null,
 
   setTheme: (theme) => set({ theme }),
   setQuality: (quality) => {
@@ -715,6 +757,48 @@ export const useAppStore = create<AppState>((set) => ({
       );
       return commitSandboxEdits(s, nextEdits);
     }),
+  toggleSmartLight: (nodeId) =>
+    set((s) => {
+      const isSmart = s.sandboxEdits.some(
+        (e) => e.type === "set_smart_light" && e.nodeId === nodeId,
+      );
+      return commitSandboxEdits(
+        s,
+        mergeSandboxEdit(s.sandboxEdits, { type: "set_smart_light", nodeId }, isSmart),
+      );
+    }),
+  toggleNewSignal: (nodeId) =>
+    set((s) => {
+      const added = s.sandboxEdits.some((e) => e.type === "add_signal" && e.nodeId === nodeId);
+      const others = s.sandboxEdits.filter((e) => !("nodeId" in e && e.nodeId === nodeId));
+      return commitSandboxEdits(s, added ? others : [...others, { type: "add_signal", nodeId }]);
+    }),
+  moveSignal: (fromNodeId, toNodeId) =>
+    set((s) => {
+      const added = s.sandboxEdits.some((e) => e.type === "add_signal" && e.nodeId === fromNodeId);
+      const others = s.sandboxEdits.filter((e) => !("nodeId" in e && e.nodeId === fromNodeId));
+      return {
+        ...commitSandboxEdits(s, [
+          ...others,
+          // A light from the map stays standing but dark
+          ...(added
+            ? []
+            : [{ type: "toggle_signal" as const, nodeId: fromNodeId, enabled: false }]),
+          { type: "add_signal", nodeId: toNodeId },
+        ]),
+        selectedNodeId: toNodeId,
+        selectedSignalState: null,
+      };
+    }),
+  setCrosswalk: (siteId, marked) =>
+    set((s) => {
+      const changed = s.sandboxEdits.some((e) => e.type === "set_crosswalk" && e.siteId === siteId);
+      return commitSandboxEdits(
+        s,
+        // Changing it a second time brings back what the map had
+        mergeSandboxEdit(s.sandboxEdits, { type: "set_crosswalk", siteId, marked }, changed),
+      );
+    }),
   setSignalControl: (control) =>
     set((s) => {
       if (deriveSignalControlFromEdits(s.sandboxEdits) === control) return s;
@@ -754,6 +838,7 @@ export const useAppStore = create<AppState>((set) => ({
         enableCurbParking: deriveCurbParkingFromEdits(prev),
         jeepneyStopPolicy: deriveJeepneyStopPolicyFromEdits(prev),
         ...(prev.length === 0 ? { baselineComparison: null } : {}),
+        ...rebuildFields(s, prev),
       };
     }),
   redoSandboxEdit: () =>
@@ -769,6 +854,7 @@ export const useAppStore = create<AppState>((set) => ({
         enableCurbParking: deriveCurbParkingFromEdits(next),
         jeepneyStopPolicy: deriveJeepneyStopPolicyFromEdits(next),
         ...(next.length === 0 ? { baselineComparison: null } : {}),
+        ...rebuildFields(s, next),
       };
     }),
   clearAllSandboxEdits: () =>
@@ -793,7 +879,7 @@ export const useAppStore = create<AppState>((set) => ({
       baselineComparison:
         payload.comparison !== undefined ? payload.comparison : s.baselineComparison,
     })),
-  openTutorial: () => set({ tutorialStep: "welcome" }),
+  openTutorial: () => set({ tutorialStep: "welcome", tour: null }),
   nextTutorialStep: () =>
     set((s) => {
       if (s.tutorialStep === null) return s;
@@ -819,4 +905,85 @@ export const useAppStore = create<AppState>((set) => ({
       ...(s.tutorialStep === "welcome" ? {} : { simSpeed: 1 as const, simRunning: true }),
     }));
   },
+  openSuggestions: () => {
+    writeStorage(TUTORIAL_KEY, "closed");
+    set({ tutorialStep: null, tour: { step: "list", nodeId: null, by: "ai", scores: {} } });
+  },
+  startTour: (nodeId) =>
+    set((s) => {
+      const tour: Tour = { step: "problem", nodeId, by: "ai", scores: {} };
+      const area = tourArea(tour);
+      if (!area) return s;
+      return {
+        ...(s.sandboxEdits.length > 0 ? commitSandboxEdits(s, []) : {}),
+        ...tourTraffic(s),
+        ...CLEAR_SELECTION,
+        tour,
+        simSpeed: 4,
+        showCongestionOverlay: true,
+        cameraMode: "overview",
+        cameraCommand: {
+          kind: "focus_point",
+          pointXY: [area.x, area.y],
+          tick: s.cameraCommand.tick + 1,
+        },
+      };
+    }),
+  watchAiFix: () =>
+    set((s) => {
+      const area = tourArea(s.tour);
+      if (!s.tour || !area || area.edits.length === 0) return s;
+      return {
+        ...commitSandboxEdits(s, [...area.edits]),
+        ...tourTraffic(s),
+        ...CLEAR_SELECTION,
+        simSpeed: 8,
+        inspectorOpen: false,
+        tour: { ...s.tour, step: "run", by: "ai" },
+      };
+    }),
+  tryOwnFix: () =>
+    set((s) => {
+      if (!s.tour) return s;
+      return {
+        // Keep the person's own changes when they come back to improve them
+        ...(s.tour.by === "ai" && s.sandboxEdits.length > 0 ? commitSandboxEdits(s, []) : {}),
+        tour: { ...s.tour, step: "try", by: "you" },
+        simRunning: true,
+        simSpeed: 1,
+      };
+    }),
+  testOwnFix: () =>
+    set((s) => {
+      if (!s.tour || s.sandboxEdits.length === 0) return s;
+      return {
+        ...tourTraffic(s),
+        simSpeed: 8,
+        inspectorOpen: false,
+        tour: { ...s.tour, step: "run", by: "you" },
+      };
+    }),
+  syncTour: () =>
+    set((s) => {
+      if (s.tour?.step !== "run") return s;
+      if (s.sandboxEdits.length === 0) return { tour: { ...s.tour, step: "problem" } };
+      const c = s.baselineComparison;
+      const before = c?.baselineSample?.areaDelay;
+      const after = c?.editedSample?.areaDelay;
+      const seconds = c?.editedSample?.simTimeSec ?? 0;
+      if (c?.editedMidRun || !before || after == null || seconds < TOUR_RUN_SEC) return s;
+      return {
+        simRunning: false,
+        tour: {
+          ...s.tour,
+          step: "result",
+          scores: { ...s.tour.scores, [s.tour.by]: 100 * (after / before - 1) },
+        },
+      };
+    }),
+  closeTour: () =>
+    set((s) => ({
+      tour: null,
+      ...(s.tour === null || s.tour.step === "list" ? {} : { simSpeed: 1, simRunning: true }),
+    })),
 }));

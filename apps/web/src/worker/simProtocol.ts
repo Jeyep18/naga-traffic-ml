@@ -22,6 +22,8 @@ export interface BaselineComparisonSample {
   readonly totalAbandoned: number;
   readonly totalTowed: number;
   readonly activeCount: number;
+  /** Vehicles' worth of delay near the watched junctions, on average so far. Null when none are. */
+  readonly areaDelay: number | null;
 }
 
 export interface ComparisonSeriesPoint {
@@ -72,6 +74,8 @@ export type MainToWorkerMessage =
       enableCurbParking: boolean;
       edits: ScenarioEdit[];
       running: boolean;
+      /** Junctions whose delay is measured in both runs. */
+      watchedNodeIds: readonly string[];
     }
   | { type: "follow_vehicle"; vehicleId: number | null };
 

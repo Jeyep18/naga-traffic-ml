@@ -22,6 +22,12 @@ export type ScenarioEdit =
       readonly greenSec: number;
     }
   | { readonly type: "toggle_signal"; readonly nodeId: string; readonly enabled: boolean }
+  /** One light follows its longest queue, whatever the city's lights do. */
+  | { readonly type: "set_smart_light"; readonly nodeId: string }
+  /** Puts a new traffic light at a junction. The simulation starts again from 00:00. */
+  | { readonly type: "add_signal"; readonly nodeId: string }
+  /** Paints or removes a crosswalk at a crossing place. The simulation starts again from 00:00. */
+  | { readonly type: "set_crosswalk"; readonly siteId: string; readonly marked: boolean }
   | {
       readonly type: "set_signal_control";
       readonly control: "fixed" | "longest_queue" | "ai";
@@ -136,6 +142,17 @@ function parseScenarioEdit(raw: unknown, idx: number): ScenarioEdit {
         throw new Error(`Invalid scenario edit[${idx}].enabled: expected boolean.`);
       }
       return { type: "toggle_signal", nodeId: requireId("nodeId"), enabled };
+    }
+    case "set_smart_light":
+      return { type: "set_smart_light", nodeId: requireId("nodeId") };
+    case "add_signal":
+      return { type: "add_signal", nodeId: requireId("nodeId") };
+    case "set_crosswalk": {
+      const marked = e["marked"];
+      if (typeof marked !== "boolean") {
+        throw new Error(`Invalid scenario edit[${idx}].marked: expected boolean.`);
+      }
+      return { type: "set_crosswalk", siteId: requireId("siteId"), marked };
     }
     case "set_signal_control": {
       const control = e["control"];

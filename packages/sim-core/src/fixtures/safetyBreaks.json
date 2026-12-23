@@ -1,0 +1,327 @@
+[
+  {
+    "name": "a bus making a U-turn does not swing into someone on the sidewalk",
+    "tick": 6891,
+    "seed": 10035,
+    "edits": [
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254715222",
+        "phaseIndex": 1,
+        "greenSec": 60
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254709700",
+        "phaseIndex": 0,
+        "greenSec": 15
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e599@156",
+        "marked": false
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254715222",
+        "phaseIndex": 0,
+        "greenSec": 60
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254709700",
+        "phaseIndex": 1,
+        "greenSec": 15
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e1063@9",
+        "marked": false
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e1064@20",
+        "marked": true
+      },
+      {
+        "type": "toggle_signal",
+        "nodeId": "n254716165",
+        "enabled": false
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254715461"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254715532",
+        "phaseIndex": 0,
+        "greenSec": 45
+      },
+      {
+        "type": "toggle_signal",
+        "nodeId": "n254716718",
+        "enabled": false
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716705",
+        "phaseIndex": 1,
+        "greenSec": 45
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254716667"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e725@376",
+        "marked": false
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e977"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254721313",
+        "phaseIndex": 1,
+        "greenSec": 15
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716718",
+        "phaseIndex": 1,
+        "greenSec": 30
+      },
+      {
+        "type": "toggle_signal",
+        "nodeId": "n254713607",
+        "enabled": false
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e455@62",
+        "marked": true
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254716908"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716336",
+        "phaseIndex": 0,
+        "greenSec": 45
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e766@5",
+        "marked": false
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716252",
+        "phaseIndex": 1,
+        "greenSec": 60
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716252",
+        "phaseIndex": 0,
+        "greenSec": 45
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e71@5",
+        "marked": false
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e71"
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254709130"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e71@56",
+        "marked": true
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254710065",
+        "phaseIndex": 0,
+        "greenSec": 30
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e369"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254710065",
+        "phaseIndex": 1,
+        "greenSec": 60
+      }
+    ]
+  },
+  {
+    "name": "an e-trike edging past an obstacle stops at the stop line",
+    "tick": 8441,
+    "seed": 22046,
+    "edits": [
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254715222"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254709700",
+        "phaseIndex": 1,
+        "greenSec": 45
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e1063@9",
+        "marked": false
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716165",
+        "phaseIndex": 0,
+        "greenSec": 45
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254715532"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e1064@8",
+        "marked": false
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254709397"
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254716705"
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e809"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716718",
+        "phaseIndex": 0,
+        "greenSec": 60
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e68@5",
+        "marked": true
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e977"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e136@96",
+        "marked": true
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254721313"
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254716599"
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254716718",
+        "phaseIndex": 1,
+        "greenSec": 45
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254713607",
+        "phaseIndex": 1,
+        "greenSec": 15
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e1356"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e459@50",
+        "marked": false
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254713607",
+        "phaseIndex": 0,
+        "greenSec": 60
+      },
+      {
+        "type": "add_signal",
+        "nodeId": "n254710383"
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254716252"
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254716336"
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e766"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e766@5",
+        "marked": false
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254708690"
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e72"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e71@56",
+        "marked": true
+      },
+      {
+        "type": "set_signal_timing",
+        "nodeId": "n254709411",
+        "phaseIndex": 1,
+        "greenSec": 45
+      },
+      {
+        "type": "close_edge",
+        "edgeId": "e331"
+      },
+      {
+        "type": "set_crosswalk",
+        "siteId": "e337@19",
+        "marked": true
+      },
+      {
+        "type": "set_smart_light",
+        "nodeId": "n254710065"
+      }
+    ]
+  }
+]

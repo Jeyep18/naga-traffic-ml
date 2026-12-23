@@ -19,7 +19,7 @@ const UNMARKED_HALF_DEPTH_M = 0.55;
 /** Gap (m) between a stop line and the crosswalk after it. */
 const STOP_LINE_GAP_M = 0.8;
 /** Room (m) an arm needs between its crossing places before one can be a marked crosswalk. */
-const MIN_MARKED_BLOCK_M = 10;
+export const MIN_MARKED_BLOCK_M = 10;
 const MIN_CROSSING_BLOCK_M = 6;
 const UNMARKED_SPACING_M = 45;
 /** OSM crossings are matched to a road or junction arm within this distance (m). */
@@ -29,6 +29,8 @@ const SNAP_SITE_M = 16;
 
 export interface WalkSite {
   readonly index: number;
+  /** Stays the same between runs on the same map. */
+  readonly id: string;
   /** Curb points: `a` is on the right of `edgeIdx`'s direction of travel. */
   readonly ax: number;
   readonly ay: number;
@@ -237,6 +239,11 @@ function markCrosswalks(network: SimNetwork, sites: WalkSite[]): void {
     }
     if (best) mark(best, "osm");
   }
+  for (const site of roomy) {
+    const marked = network.crosswalkOverrides?.[site.id];
+    if (marked === true && !sites[site.index]?.marked) mark(site, "estimated");
+    else if (marked === false) sites[site.index] = site;
+  }
 }
 
 export function buildWalkNetwork(network: SimNetwork): WalkNetwork {
@@ -292,6 +299,7 @@ export function buildWalkNetwork(network: SimNetwork): WalkNetwork {
       const siteIdx = sites.length;
       sites.push({
         index: siteIdx,
+        id: `${edge.id}@${Math.round(b.t)}`,
         ax: pa[0],
         ay: pa[1],
         bx: pb[0],

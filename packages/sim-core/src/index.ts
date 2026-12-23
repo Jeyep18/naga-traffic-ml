@@ -1,3 +1,4 @@
+export { applyBuildEdits, buildKey, canAddSignal, isBuildEdit, planSignal } from "./buildEdits";
 export { TrafficSimulation } from "./engine";
 export {
   computeIdmAcceleration,
@@ -38,6 +39,8 @@ export { SignalController } from "./signals";
 export {
   type ControlType,
   type CrosswalkPaint,
+  type CrossingPlace,
+  type DelayCause,
   type CurbObstacleSnapshot,
   type FleetCounts,
   type FleetMixWeights,

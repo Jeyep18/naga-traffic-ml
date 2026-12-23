@@ -68,6 +68,27 @@ export function RuleParts({ guide }: { guide: RuleGuide }) {
   );
 }
 
+/** Explains the buttons of a card in one place, so the card itself stays short. */
+export function ActionNotes({
+  label = "What do these changes do?",
+  notes,
+}: {
+  label?: string;
+  notes: readonly (readonly [string, RuleGuide])[];
+}) {
+  return (
+    <Disclosure label={label}>
+      {notes.map(([name, guide]) => (
+        <div key={name} className="mb-2 border-t border-border/60 pt-2">
+          <h3 className="text-sm font-semibold">{name}</h3>
+          <p className="mb-2 text-xs text-pretty text-muted-foreground">{guide.what}</p>
+          <RuleParts guide={guide} />
+        </div>
+      ))}
+    </Disclosure>
+  );
+}
+
 /** What a rule does, with its benefits, costs and measured effect one click away. */
 export function RuleNote({ id, about, guide }: { id?: string; about: string; guide: RuleGuide }) {
   return (

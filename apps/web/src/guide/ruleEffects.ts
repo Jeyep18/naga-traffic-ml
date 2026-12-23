@@ -30,6 +30,10 @@ export const RULE_EFFECTS = {
   close: data.close,
   green: data.green,
   off: data.off,
+  smartLight: data.smartLight,
+  newLight: data.newLight,
+  addCrosswalk: data.addCrosswalk,
+  removeCrosswalk: data.removeCrosswalk,
   levels: { light: level("light"), normal: level("normal"), heavy: level("heavy") },
   /**
    * How far a change too small to matter moves the result (95% of runs), in percent. It takes a

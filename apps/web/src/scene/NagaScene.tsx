@@ -31,9 +31,11 @@ import { CrosswalkLayer } from "@/scene/CrosswalkLayer";
 import { StreetScenery } from "@/scene/StreetScenery";
 import { TRAFFIC_TEXTURE_WIDTH, TrafficColorSmoother } from "@/scene/trafficColors";
 import { TrafficLayer } from "@/scene/TrafficLayer";
+import { BuildMarkers } from "@/scene/BuildMarkers";
 import { TutorialMarker } from "@/scene/TutorialMarker";
 import type { InterpolatedPose } from "@/scene/trafficInterpolation";
 import { DEFAULT_LANDMARK, useAppStore } from "@/store/useAppStore";
+import { useBuiltNetwork } from "@/store/useBuiltNetwork";
 import type { LiveSimFrameRef } from "@/worker/useSimulationWorker";
 
 const NO_RAYCAST = () => null;
@@ -233,7 +235,8 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
     [],
   );
 
-  const { network, buildings, water, scenery } = bundle;
+  const { buildings, water, scenery } = bundle;
+  const network = useBuiltNetwork(bundle.network);
   const minBuildingArea = quality === "low" ? 60 : 0;
 
   const effectiveRuleEdges = useMemo(() => {
@@ -721,6 +724,7 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
 
       {/* Live interpolated M4 Naga 6-class vehicles + curbside parked cars & standby queues */}
       <TutorialMarker />
+      <BuildMarkers network={network} />
       <CrosswalkLayer />
       <TrafficLayer simFrameRef={simFrameRef} />
       <PeopleLayer simFrameRef={simFrameRef} />

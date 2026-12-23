@@ -6,6 +6,7 @@ import {
 import { type RefObject, useEffect, useRef } from "react";
 
 import type { DistrictBundle } from "@/data/schemas";
+import { tourArea } from "@/guide/suggestions";
 import { TrafficSnapshotInterpolator } from "@/scene/trafficInterpolation";
 import { useAppStore } from "@/store/useAppStore";
 
@@ -304,6 +305,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       enableCurbParking: st.enableCurbParking,
       edits: st.sandboxEdits,
       running: st.simRunning,
+      watchedNodeIds: tourArea(st.tour)?.zoneNodeIds ?? [],
     } satisfies MainToWorkerMessage);
   }, [simResetNonce, simSeed]);
 

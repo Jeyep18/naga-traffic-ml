@@ -8,16 +8,20 @@
  * stopped. Delete that `.runs.jsonl` file after any change to the simulation.
  */
 
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { readFileSync, writeFileSync } from "node:fs";
+import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
 import {
+  applyBuildEdits,
+  canAddSignal,
   type ScenarioEdit,
   type SimNetwork,
   TIME_OF_DAY_PROFILES,
   type TimeOfDayId,
   TrafficSimulation,
 } from "@naga/sim-core";
+
+import { interval, mean, round, runPool } from "./pool";
 
 const MINUTES = 20;
 const CITY_SEEDS = [4001, 4002, 4003, 4004, 4005, 4006];
@@ -70,7 +74,7 @@ interface Result {
 }
 
 function runTask(network: SimNetwork, task: Task): Result {
-  const sim = new TrafficSimulation(network, {
+  const sim = new TrafficSimulation(applyBuildEdits(network, task.edits), {
     seed: task.seed,
     maxVehicles: 1000,
     spawnRatePerMin: task.rate,
@@ -139,55 +143,13 @@ function runTask(network: SimNetwork, task: Task): Result {
   };
 }
 
-function runAll(
+const runAll = (
   networkPath: string,
-  allTasks: readonly Task[],
+  tasks: readonly Task[],
   threads: number,
   runsPath: string,
-): Promise<Result[]> {
-  const kept = new Map(
-    (existsSync(runsPath) ? readFileSync(runsPath, "utf8").split("\n") : [])
-      .filter((line) => line.length > 0)
-      .map((line) => JSON.parse(line) as Result)
-      .map((r) => [JSON.stringify(r.task), r]),
-  );
-  return new Promise((resolve, reject) => {
-    const results = allTasks.flatMap((t) => kept.get(JSON.stringify(t)) ?? []);
-    const tasks = allTasks.filter((t) => !kept.has(JSON.stringify(t)));
-    const already = results.length;
-    if (tasks.length === 0) resolve(results);
-    let next = 0;
-    for (let i = 0; i < Math.min(threads, tasks.length); i++) {
-      const worker = new Worker(new URL(import.meta.url), { workerData: networkPath });
-      const feed = () => {
-        const task = tasks[next];
-        next += 1;
-        if (task) worker.postMessage(task);
-        else void worker.terminate();
-      };
-      worker.on("message", (r: Result) => {
-        results.push(r);
-        appendFileSync(runsPath, `${JSON.stringify(r)}\n`);
-        if (results.length % 20 === 0) console.log(`${results.length} of ${allTasks.length}`);
-        if (results.length === already + tasks.length) resolve(results);
-        feed();
-      });
-      worker.on("error", reject);
-      feed();
-    }
-  });
-}
-
-const mean = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
-
-/** Mean and half-width of the 95% interval (normal approximation). */
-function interval(xs: readonly number[]): readonly [number, number] {
-  const m = mean(xs);
-  const variance = xs.reduce((a, x) => a + (x - m) * (x - m), 0) / Math.max(1, xs.length - 1);
-  return [m, (1.96 * Math.sqrt(variance)) / Math.sqrt(Math.max(1, xs.length))];
-}
-
-const round = (x: number) => Math.round(x * 10) / 10;
+): Promise<Result[]> =>
+  runPool<Task, Result>(import.meta.url, networkPath, tasks, threads, runsPath);
 
 async function main(
   networkPath: string,
@@ -228,6 +190,30 @@ async function main(
     (id) => (nodeById.get(id)?.signalConfig?.phases.length ?? 0) > 1,
   );
   const signals = signalsByDelay.slice(0, LOCAL_TARGETS);
+  const unlit = total((r) => r.nodeDelay)
+    .filter((id) => {
+      const node = nodeById.get(id);
+      return node !== undefined && canAddSignal(node, network.edges);
+    })
+    .slice(0, LOCAL_TARGETS);
+  // The first place of each kind on the busiest roads
+  const crossings = new TrafficSimulation(network, {
+    seed: 1,
+    maxVehicles: 0,
+    spawnRatePerMin: 0,
+  }).getStreetPaint().crossingPlaces;
+  const busyRoads = total((r) => r.edgeLoad);
+  const crosswalks = (marked: boolean) =>
+    [
+      ...new Set(
+        busyRoads.flatMap(
+          (id) =>
+            crossings.find(
+              (p) => p.marked === marked && (p.edgeId === id || p.reverseEdgeId === id),
+            )?.id ?? [],
+        ),
+      ),
+    ].slice(0, LOCAL_TARGETS);
 
   const tasks: Task[] = [];
   for (const timeOfDay of Object.keys(TIME_OF_DAY_PROFILES) as TimeOfDayId[]) {
@@ -284,6 +270,35 @@ async function main(
         ...rush,
         edits: [{ type: "toggle_signal", nodeId, enabled: false }],
       });
+    }
+    for (const nodeId of signals) {
+      tasks.push({
+        key: "smartLight",
+        target: nodeId,
+        seed,
+        ...rush,
+        edits: [{ type: "set_smart_light", nodeId }],
+      });
+    }
+    for (const nodeId of unlit) {
+      tasks.push({
+        key: "newLight",
+        target: nodeId,
+        seed,
+        ...rush,
+        edits: [{ type: "add_signal", nodeId }],
+      });
+    }
+    for (const marked of [true, false]) {
+      for (const siteId of crosswalks(!marked)) {
+        tasks.push({
+          key: marked ? "addCrosswalk" : "removeCrosswalk",
+          target: siteId,
+          seed,
+          ...rush,
+          edits: [{ type: "set_crosswalk", siteId, marked }],
+        });
+      }
     }
   }
 
@@ -385,6 +400,10 @@ async function main(
     close: summarize(byKey("close")),
     green: summarize(byKey("green")),
     off: summarize(byKey("off")),
+    smartLight: summarize(byKey("smartLight")),
+    newLight: summarize(byKey("newLight")),
+    addCrosswalk: summarize(byKey("addCrosswalk")),
+    removeCrosswalk: summarize(byKey("removeCrosswalk")),
     levels,
     luck,
   };
@@ -404,6 +423,10 @@ async function main(
     close: perTarget("close", roads),
     green: perTarget("green", signals),
     off: perTarget("off", signals),
+    smartLight: perTarget("smartLight", signals),
+    newLight: perTarget("newLight", unlit),
+    addCrosswalk: perTarget("addCrosswalk", crosswalks(false)),
+    removeCrosswalk: perTarget("removeCrosswalk", crosswalks(true)),
   };
   writeFileSync(appPath, `${JSON.stringify(app, null, 2)}\n`);
   writeFileSync(detailPath, `${JSON.stringify(detail, null, 1)}\n`);

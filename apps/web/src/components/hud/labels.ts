@@ -14,7 +14,7 @@ function formatEdgeName(edgeId: string, edgeById: ReadonlyMap<string, EdgeData>)
   return name && name.trim().length > 0 ? name : `Unnamed street (${edgeId})`;
 }
 
-function formatSignalName(nodeId: string, edgeById: ReadonlyMap<string, EdgeData>): string {
+export function formatSignalName(nodeId: string, edgeById: ReadonlyMap<string, EdgeData>): string {
   const names = new Set<string>();
   for (const e of edgeById.values()) {
     if ((e.toNode === nodeId || e.fromNode === nodeId) && e.name?.trim()) names.add(e.name);
@@ -37,6 +37,12 @@ export function formatEditLabel(
       return `Signal at ${formatSignalName(edit.nodeId, edgeById)}, phase ${edit.phaseIndex + 1}: ${edit.greenSec}s green`;
     case "toggle_signal":
       return `Signal at ${formatSignalName(edit.nodeId, edgeById)}: ${edit.enabled ? "Active" : "Yield only"}`;
+    case "set_smart_light":
+      return `Smart light at ${formatSignalName(edit.nodeId, edgeById)}`;
+    case "add_signal":
+      return `New light at ${formatSignalName(edit.nodeId, edgeById)}`;
+    case "set_crosswalk":
+      return `Crosswalk ${edit.marked ? "added" : "removed"}: ${formatEdgeName(edit.siteId.split("@")[0] ?? "", edgeById)}`;
     case "set_signal_control":
       return `Traffic lights: ${SIGNAL_CONTROL_LABELS[edit.control]}`;
     case "set_jeepney_stops":

@@ -212,6 +212,126 @@
       "after": 0
     }
   },
+  "smartLight": {
+    "runs": 32,
+    "timeOnRoadPct": 0.2,
+    "plusMinusPct": 0.8,
+    "betterRuns": 18,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 247.6
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.2
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 68.1
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 87.3
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
+  "newLight": {
+    "runs": 32,
+    "timeOnRoadPct": 2.2,
+    "plusMinusPct": 0.9,
+    "betterRuns": 7,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 252.4
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.2
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 67.1
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 90.4
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
+  "addCrosswalk": {
+    "runs": 32,
+    "timeOnRoadPct": 0.4,
+    "plusMinusPct": 0.3,
+    "betterRuns": 7,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 248
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.2
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 67
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 91.6
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
+  "removeCrosswalk": {
+    "runs": 32,
+    "timeOnRoadPct": 0.8,
+    "plusMinusPct": 0.5,
+    "betterRuns": 9,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 249.2
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.2
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 68.8
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 88.8
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
   "levels": {
     "light": {
       "byMinute": [

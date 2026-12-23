@@ -2,7 +2,10 @@ import { BottomBar } from "@/components/hud/BottomBar";
 import { Alerts, WalkPad } from "@/components/hud/Notices";
 import { SidePanel } from "@/components/hud/SidePanel";
 import { TopBar } from "@/components/hud/TopBar";
+import { Suggestions } from "@/components/hud/Suggestions";
 import { Tutorial } from "@/components/hud/Tutorial";
+import { useMemo } from "react";
+
 import type { DistrictBundle } from "@/data/schemas";
 
 interface HudOverlayProps {
@@ -14,6 +17,8 @@ const LINK = "underline underline-offset-2 hover:text-foreground";
 
 /** All controls that float over the map. */
 export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
+  const { edges } = bundle.network;
+  const edgeById = useMemo(() => new Map(edges.map((e) => [e.id, e])), [edges]);
   return (
     <div className="safe-hud-padding pointer-events-none fixed inset-0 z-20 flex flex-col gap-2">
       <TopBar bundle={bundle} renderedBuildings={renderedBuildings} />
@@ -22,6 +27,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
         <SidePanel network={bundle.network} />
         <div className="flex flex-col items-start justify-between gap-2 md:order-first md:h-full">
           <Tutorial />
+          <Suggestions edgeById={edgeById} />
           <WalkPad />
         </div>
       </div>

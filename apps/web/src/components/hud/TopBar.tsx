@@ -1,4 +1,4 @@
-import { Car, Compass, Eye, Layers, MapPin, RotateCcw, Settings, X } from "lucide-react";
+import { Car, Compass, Eye, Layers, Lightbulb, MapPin, RotateCcw, Settings, X } from "lucide-react";
 
 import { Bar, Choice, Fact, MenuHeading, SwitchRow } from "@/components/hud/parts";
 import { Button } from "@/components/ui/button";
@@ -109,6 +109,24 @@ function LayersMenu({ bundle }: { bundle: DistrictBundle }) {
   );
 }
 
+function SuggestionsButton() {
+  const open = useAppStore((s) => s.tour !== null);
+  const openSuggestions = useAppStore((s) => s.openSuggestions);
+  const closeTour = useAppStore((s) => s.closeTour);
+  return (
+    <Button
+      variant={open ? "secondary" : "ghost"}
+      aria-pressed={open}
+      aria-label="AI suggestions"
+      onClick={open ? closeTour : openSuggestions}
+      className="min-h-11 min-w-11 px-2 sm:px-3"
+    >
+      <Lightbulb aria-hidden="true" />
+      <span className="hidden sm:inline">AI suggestions</span>
+    </Button>
+  );
+}
+
 function SettingsMenu({
   bundle,
   renderedBuildings,
@@ -216,6 +234,7 @@ export function TopBar({
         <h1 className="hidden px-2.5 text-sm font-semibold md:block">Naga Traffic Sandbox</h1>
         <h1 className="sr-only md:hidden">Naga Traffic Sandbox</h1>
         <PlacesMenu />
+        <SuggestionsButton />
         {mode === "follow" && vehicleId !== null && (
           <Button
             variant="secondary"

@@ -29,6 +29,7 @@ import { policyPhase, TRAINED_SIGNAL_POLICY } from "./signalPolicy";
 import { SignalController } from "./signals";
 import {
   type CurbObstacleSnapshot,
+  type DelayCause,
   type FleetCounts,
   type FleetMixWeights,
   type InvariantViolation,
@@ -57,6 +58,7 @@ import {
   crossSite,
   edgeSiteConflicts,
   type SiteConflict,
+  MIN_MARKED_BLOCK_M,
   stopLineBeforeCrosswalk,
   type WalkSite,
 } from "./walkNetwork";
@@ -351,6 +353,9 @@ const SIGNAL_CONTROL_CODES = { fixed: 0, longest_queue: 1, external: 2, ai: 3 } 
 
 /** Derives the curb-parking RNG stream from the run seed. */
 const PARKING_SEED_SALT = 0x5f3759df;
+
+/** How far the end of the longest vehicle (an 11.2 m bus) can swing out in a U-turn. */
+const SWING_M = 6;
 
 export class TrafficSimulation {
   readonly dtSec: number;
@@ -848,7 +853,7 @@ export class TrafficSimulation {
     this.personEntries.clear();
     for (const p of this.people?.people ?? []) {
       // On the sidewalk, only people within reach of a passing vehicle matter
-      if (!this.people?.isOnRoad(p) && this.bodyDistance(p.x, p.y, 2) >= 2) continue;
+      if (!this.people?.isOnRoad(p) && this.bodyDistance(p.x, p.y, SWING_M) >= SWING_M) continue;
       const entry: SpatialEntry = {
         vehicleId: -p.id,
         obstacleId: 0,
@@ -1946,6 +1951,79 @@ export class TrafficSimulation {
   }
 
   /**
+   * The delay of `getDelayByNode`, split by what holds up the first vehicle of each queue. Everyone
+   * behind it waits for the same reason.
+   */
+  getDelayCauses(): Map<number, Record<DelayCause, number>> {
+    const lanes = new Map<number, VehicleInternal[]>();
+    const usedM = new Map<number, number>();
+    const out = new Map<number, Record<DelayCause, number>>();
+    const add = (v: VehicleInternal, edge: CompiledEdge, cause: DelayCause): void => {
+      const delay = 1 - Math.min(1, v.speed / Math.max(1, edge.data.maxSpeedMps));
+      let row = out.get(edge.toNodeIdx);
+      if (!row) {
+        row = {
+          red_light: 0,
+          people: 0,
+          pickup: 0,
+          road_ahead_full: 0,
+          giving_way: 0,
+          slow_moving: 0,
+        };
+        out.set(edge.toNodeIdx, row);
+      }
+      row[cause] += delay;
+    };
+    const inJunction: VehicleInternal[] = [];
+    for (const v of this.vehicles) {
+      if (v.location !== "edge") {
+        inJunction.push(v);
+        continue;
+      }
+      usedM.set(v.edgeIdx, (usedM.get(v.edgeIdx) ?? 0) + v.profile.lengthM + 2);
+      const key = v.edgeIdx * 16 + v.lane;
+      const list = lanes.get(key);
+      if (list) list.push(v);
+      else lanes.set(key, [v]);
+    }
+    const causeOf = (v: VehicleInternal): DelayCause => {
+      const f = v.stateFlags;
+      if (f & (VehicleStateFlags.LoadingPassengers | VehicleStateFlags.StandbyAtStation)) {
+        return "pickup";
+      }
+      if (f & VehicleStateFlags.WaitingAtSignal) return "red_light";
+      if (f & VehicleStateFlags.YieldingToPeople) return "people";
+      if (v.speed > 2) return "slow_moving";
+      const next = this.edges[v.routeEdgeIndices[v.routePos + 1] ?? -1];
+      if (next) {
+        const roomM = Math.max(1, (next.stopLineS - next.entryOffsetS) * next.data.lanes);
+        if ((usedM.get(next.index) ?? 0) / roomM > 0.7) return "road_ahead_full";
+      }
+      return "giving_way";
+    };
+    for (const list of lanes.values()) {
+      list.sort((a, b) => b.s - a.s);
+      let cause: DelayCause = "slow_moving";
+      let ahead: VehicleInternal | null = null;
+      for (const v of list) {
+        const edge = this.edges[v.edgeIdx];
+        if (!edge) continue;
+        // A new queue starts behind a gap, or at a vehicle that has its own reason to stop
+        const inQueue = ahead !== null && ahead.s - ahead.profile.lengthM - v.s < 12;
+        const own = causeOf(v);
+        if (!inQueue || own === "pickup" || own === "people") cause = own;
+        add(v, edge, cause);
+        ahead = v;
+      }
+    }
+    for (const v of inJunction) {
+      const edge = this.edges[v.edgeIdx];
+      if (edge) add(v, edge, causeOf(v));
+    }
+    return out;
+  }
+
+  /**
    * Asks a signal to serve `phaseIndex` next. Yellow and all-red always run first.
    * Returns false when nothing changes: already serving it, below minimum green, or switched off.
    */
@@ -2053,6 +2131,9 @@ export class TrafficSimulation {
           else this.disabledSignalNodeIds.delete(edit.nodeId);
           break;
         }
+        case "set_smart_light":
+          this.signals.setSmart(edit.nodeId);
+          break;
         case "set_signal_control": {
           desiredSignalControl = edit.control;
           break;
@@ -2065,6 +2146,9 @@ export class TrafficSimulation {
           desiredCurbParking = edit.enabled;
           break;
         }
+        // Built into the network before the run, see `applyBuildEdits`
+        case "add_signal":
+        case "set_crosswalk":
         case "set_lanes":
           break;
       }
@@ -2338,8 +2422,10 @@ export class TrafficSimulation {
     this.towWedgedVehicles();
 
     const control = this.signalControl;
-    if (control !== "fixed" && control !== "external" && this.tick % SIGNAL_DECISION_TICKS === 0) {
+    const chooses = control === "longest_queue" || control === "ai";
+    if ((chooses || this.signals.hasSmart()) && this.tick % SIGNAL_DECISION_TICKS === 0) {
       for (const obs of this.getSignalObservations()) {
+        if (!chooses && !this.signals.isSmart(obs.nodeIndex)) continue;
         const phase =
           control === "ai" ? policyPhase(TRAINED_SIGNAL_POLICY, obs) : longestQueuePhase(obs);
         this.requestSignalPhase(obs.nodeIndex, phase);
@@ -4419,7 +4505,7 @@ export class TrafficSimulation {
                   if (tryLat === undefined || tryLat > 0.95) continue;
                   if (!this.isLateralOffsetClear(v, tryLat, settledAhead, spans, i + 1)) continue;
                   v.lateralOffsetM = tryLat;
-                  v.s = midS > prevS + 0.01 ? midS : prevS + 0.08;
+                  v.s = midS > prevS + 0.01 ? midS : Math.min(edge.stopLineS, prevS + 0.08);
                   this.sampleVehiclePose(v, this.checkPose);
                   if (
                     this.isPhysicalPoseClear(
@@ -4780,6 +4866,17 @@ export class TrafficSimulation {
         halfDepthM,
         source: markedSource ?? "estimated",
       })),
+      crossingPlaces: this.walkSites
+        .filter((s) => s.blockM >= MIN_MARKED_BLOCK_M)
+        .map((s) => ({
+          id: s.id,
+          edgeId: this.edges[s.edgeIdx]?.data.id ?? "",
+          reverseEdgeId: this.edges[s.reverseEdgeIdx]?.data.id ?? null,
+          s: s.s,
+          x: (s.ax + s.bx) / 2,
+          y: (s.ay + s.by) / 2,
+          marked: s.marked,
+        })),
       stopLines: [...stops].flatMap((i) => {
         const edge = this.edges[i];
         if (!edge) return [];

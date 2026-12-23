@@ -1,0 +1,904 @@
+{
+  "runs": 678,
+  "mixesTried": 2880,
+  "testMinutes": 20,
+  "violations": 0,
+  "areas": [
+    {
+      "nodeId": "n254715222",
+      "name": "Peñafrancia Avenue and Santonja Street",
+      "x": 72,
+      "y": 446,
+      "zoneNodeIds": [
+        "n254709346",
+        "n254709700",
+        "n254714013",
+        "n254714426",
+        "n254714869",
+        "n254714970",
+        "n254714985",
+        "n254715011",
+        "n254715222",
+        "n254715857",
+        "n254715909",
+        "n254715968",
+        "n5706918858",
+        "n5706918859",
+        "n5707505144",
+        "n5707664808",
+        "n5707664809",
+        "n5707664810",
+        "n5707664811",
+        "n5707664812",
+        "n5707664813",
+        "n6549019163",
+        "n7828680071",
+        "n11152432734"
+      ],
+      "delaySharePct": 5.7,
+      "delayedVehicles": 6.8,
+      "causesPct": {
+        "red_light": 51,
+        "people": 0,
+        "pickup": 0,
+        "road_ahead_full": 0,
+        "giving_way": 26,
+        "slow_moving": 23
+      },
+      "emptyGreenPct": 28,
+      "verdict": "helps",
+      "edits": [
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254715222"
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 13,
+        "area": {
+          "pct": -13.5,
+          "plusMinus": 6.8
+        },
+        "junction": {
+          "pct": -46.3,
+          "plusMinus": 8.8
+        },
+        "city": {
+          "pct": -0.6,
+          "plusMinus": 1.1
+        },
+        "peopleWait": {
+          "pct": -0.3,
+          "plusMinus": 3.2
+        },
+        "arrived": {
+          "pct": -0.2,
+          "plusMinus": 1
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 5,
+        "area": {
+          "pct": -1.2,
+          "plusMinus": 15.1
+        },
+        "junction": {
+          "pct": -36.4,
+          "plusMinus": 8.5
+        },
+        "city": {
+          "pct": -0.3,
+          "plusMinus": 1.2
+        },
+        "peopleWait": {
+          "pct": -9.6,
+          "plusMinus": 4.7
+        },
+        "arrived": {
+          "pct": 0.7,
+          "plusMinus": 1.2
+        }
+      }
+    },
+    {
+      "nodeId": "n254715532",
+      "name": "Elias Angeles Street and P. Burgos Street",
+      "x": -241,
+      "y": 78,
+      "zoneNodeIds": [
+        "n254708898",
+        "n254708949",
+        "n254709344",
+        "n254709354",
+        "n254709361",
+        "n254709397",
+        "n254715319",
+        "n254715461",
+        "n254715488",
+        "n254715511",
+        "n254715532",
+        "n254715726",
+        "n254715795",
+        "n254715923",
+        "n254715935",
+        "n254715994",
+        "n254716089",
+        "n254716165",
+        "n254716173",
+        "n254716207",
+        "n254716251",
+        "n254716667",
+        "n254716711",
+        "n254716901",
+        "n1916920133",
+        "n2334969928",
+        "n2385967482",
+        "n2385967483",
+        "n2385967484",
+        "n5707505139",
+        "n5707505141",
+        "n6389938016",
+        "n6389938030",
+        "n7828327491",
+        "n9681488329",
+        "n9681488330",
+        "n9681488343",
+        "n9681488344",
+        "n9681488345",
+        "n9681488346",
+        "n11409097919"
+      ],
+      "delaySharePct": 3.8,
+      "delayedVehicles": 4.5,
+      "causesPct": {
+        "red_light": 57,
+        "people": 0,
+        "pickup": 0,
+        "road_ahead_full": 0,
+        "giving_way": 26,
+        "slow_moving": 16
+      },
+      "emptyGreenPct": 42,
+      "verdict": "helps",
+      "edits": [
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716165"
+        },
+        {
+          "type": "close_edge",
+          "edgeId": "e668"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254715532"
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e1064@20",
+          "marked": true
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 15,
+        "area": {
+          "pct": -21,
+          "plusMinus": 6.9
+        },
+        "junction": {
+          "pct": -67.5,
+          "plusMinus": 3.7
+        },
+        "city": {
+          "pct": -1,
+          "plusMinus": 0.8
+        },
+        "peopleWait": {
+          "pct": -1.7,
+          "plusMinus": 4.7
+        },
+        "arrived": {
+          "pct": 0.3,
+          "plusMinus": 0.9
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -45.6,
+          "plusMinus": 8.3
+        },
+        "junction": {
+          "pct": -81.9,
+          "plusMinus": 6.2
+        },
+        "city": {
+          "pct": -0.9,
+          "plusMinus": 2
+        },
+        "peopleWait": {
+          "pct": -6.9,
+          "plusMinus": 5
+        },
+        "arrived": {
+          "pct": 1.1,
+          "plusMinus": 1.1
+        }
+      }
+    },
+    {
+      "nodeId": "n254716705",
+      "name": "Blumentritt Street and Panganiban Drive",
+      "x": -30,
+      "y": -62,
+      "zoneNodeIds": [
+        "n254709354",
+        "n254709361",
+        "n254709376",
+        "n254710358",
+        "n254715319",
+        "n254715692",
+        "n254716197",
+        "n254716207",
+        "n254716388",
+        "n254716667",
+        "n254716705",
+        "n254716718",
+        "n254721313",
+        "n2385967483",
+        "n5707318386",
+        "n5707318387",
+        "n5707318389",
+        "n5707318390",
+        "n5707505139",
+        "n5707505141",
+        "n5903366752",
+        "n7053544158",
+        "n7828327491",
+        "n11409097919"
+      ],
+      "delaySharePct": 3.8,
+      "delayedVehicles": 4.5,
+      "causesPct": {
+        "red_light": 56,
+        "people": 0,
+        "pickup": 1,
+        "road_ahead_full": 0,
+        "giving_way": 20,
+        "slow_moving": 22
+      },
+      "emptyGreenPct": 38,
+      "verdict": "jam_moves",
+      "edits": [
+        {
+          "type": "close_edge",
+          "edgeId": "e809"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716705"
+        },
+        {
+          "type": "set_signal_timing",
+          "nodeId": "n254716718",
+          "phaseIndex": 0,
+          "greenSec": 45
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 16,
+        "area": {
+          "pct": -52.7,
+          "plusMinus": 3.3
+        },
+        "junction": {
+          "pct": -79,
+          "plusMinus": 2.2
+        },
+        "city": {
+          "pct": 4,
+          "plusMinus": 1.1
+        },
+        "peopleWait": {
+          "pct": 0.8,
+          "plusMinus": 3.3
+        },
+        "arrived": {
+          "pct": -4.8,
+          "plusMinus": 0.9
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -54.9,
+          "plusMinus": 3.4
+        },
+        "junction": {
+          "pct": -76.1,
+          "plusMinus": 2.6
+        },
+        "city": {
+          "pct": 3.1,
+          "plusMinus": 2.2
+        },
+        "peopleWait": {
+          "pct": -2.2,
+          "plusMinus": 4.8
+        },
+        "arrived": {
+          "pct": -2.7,
+          "plusMinus": 1.4
+        }
+      }
+    },
+    {
+      "nodeId": "n254721313",
+      "name": "Panganiban Drive and Ninoy and Cory Avenue",
+      "x": 214,
+      "y": -94,
+      "zoneNodeIds": [
+        "n254708686",
+        "n254709125",
+        "n254715692",
+        "n254715698",
+        "n254715702",
+        "n254716197",
+        "n254716599",
+        "n254716705",
+        "n254716718",
+        "n254721313",
+        "n255520456",
+        "n2124614327",
+        "n5707014696",
+        "n5707014697",
+        "n5903366752",
+        "n7053544158",
+        "n7418877241"
+      ],
+      "delaySharePct": 3.3,
+      "delayedVehicles": 3.9,
+      "causesPct": {
+        "red_light": 59,
+        "people": 0,
+        "pickup": 0,
+        "road_ahead_full": 2,
+        "giving_way": 22,
+        "slow_moving": 17
+      },
+      "emptyGreenPct": 34,
+      "verdict": "jam_moves",
+      "edits": [
+        {
+          "type": "close_edge",
+          "edgeId": "e977"
+        },
+        {
+          "type": "add_signal",
+          "nodeId": "n254716599"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254721313"
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e136@96",
+          "marked": true
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716718"
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 16,
+        "area": {
+          "pct": -56.3,
+          "plusMinus": 3.1
+        },
+        "junction": {
+          "pct": -65.6,
+          "plusMinus": 3.5
+        },
+        "city": {
+          "pct": 2.5,
+          "plusMinus": 1
+        },
+        "peopleWait": {
+          "pct": 2.3,
+          "plusMinus": 4.1
+        },
+        "arrived": {
+          "pct": -2.5,
+          "plusMinus": 1
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -60.4,
+          "plusMinus": 4.2
+        },
+        "junction": {
+          "pct": -69.8,
+          "plusMinus": 3.5
+        },
+        "city": {
+          "pct": 3.7,
+          "plusMinus": 0.9
+        },
+        "peopleWait": {
+          "pct": -1.7,
+          "plusMinus": 4.4
+        },
+        "arrived": {
+          "pct": -2.1,
+          "plusMinus": 0.7
+        }
+      }
+    },
+    {
+      "nodeId": "n7828864590",
+      "name": "Magsaysay Avenue near Dayangdang Street",
+      "x": 981,
+      "y": 863,
+      "zoneNodeIds": [
+        "n254710172",
+        "n254710199",
+        "n254713097",
+        "n254713549",
+        "n254713596",
+        "n254713607",
+        "n254713658",
+        "n254714182",
+        "n254714301",
+        "n254714765",
+        "n1993231114",
+        "n1993231120",
+        "n2319205296",
+        "n2511437692",
+        "n2511437694",
+        "n2511437696",
+        "n5707359386",
+        "n5707359389",
+        "n7828864590",
+        "n7828864593",
+        "n8383441132",
+        "n8383441133",
+        "n8725065546",
+        "n8725065547",
+        "n9747886744",
+        "n13982296604",
+        "n13982296608",
+        "n13982296611"
+      ],
+      "delaySharePct": 3.2,
+      "delayedVehicles": 3.9,
+      "causesPct": {
+        "red_light": 0,
+        "people": 10,
+        "pickup": 0,
+        "road_ahead_full": 43,
+        "giving_way": 34,
+        "slow_moving": 13
+      },
+      "emptyGreenPct": null,
+      "verdict": "jam_moves",
+      "edits": [
+        {
+          "type": "close_edge",
+          "edgeId": "e462"
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e459@5",
+          "marked": true
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e459@50",
+          "marked": false
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 16,
+        "area": {
+          "pct": -37.9,
+          "plusMinus": 6.7
+        },
+        "junction": {
+          "pct": -64.5,
+          "plusMinus": 9.2
+        },
+        "city": {
+          "pct": 1.3,
+          "plusMinus": 1.1
+        },
+        "peopleWait": {
+          "pct": 1.4,
+          "plusMinus": 4.5
+        },
+        "arrived": {
+          "pct": -1.3,
+          "plusMinus": 0.9
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -46,
+          "plusMinus": 9.1
+        },
+        "junction": {
+          "pct": -72.1,
+          "plusMinus": 10
+        },
+        "city": {
+          "pct": 2.5,
+          "plusMinus": 1.8
+        },
+        "peopleWait": {
+          "pct": -0.4,
+          "plusMinus": 5.9
+        },
+        "arrived": {
+          "pct": -0.3,
+          "plusMinus": 0.9
+        }
+      }
+    },
+    {
+      "nodeId": "n254716252",
+      "name": "Mayon Avenue and Panganiban Drive",
+      "x": 747,
+      "y": -171,
+      "zoneNodeIds": [
+        "n254708676",
+        "n254708680",
+        "n254709409",
+        "n254709411",
+        "n254710383",
+        "n254715775",
+        "n254716242",
+        "n254716252",
+        "n254716303",
+        "n254716336",
+        "n254716502",
+        "n254716510",
+        "n254716606",
+        "n254716723",
+        "n254716796",
+        "n254716908",
+        "n254717074",
+        "n254717487",
+        "n254717523",
+        "n254721297",
+        "n2035881099",
+        "n2035881100",
+        "n3793769328",
+        "n3793769329",
+        "n5710029514",
+        "n5710029515",
+        "n5710029516",
+        "n5710029518",
+        "n5850418574"
+      ],
+      "delaySharePct": 2.5,
+      "delayedVehicles": 3,
+      "causesPct": {
+        "red_light": 59,
+        "people": 0,
+        "pickup": 1,
+        "road_ahead_full": 0,
+        "giving_way": 23,
+        "slow_moving": 17
+      },
+      "emptyGreenPct": 35,
+      "verdict": "helps",
+      "edits": [
+        {
+          "type": "close_edge",
+          "edgeId": "e766"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716252"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716336"
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 16,
+        "area": {
+          "pct": -27.8,
+          "plusMinus": 3.5
+        },
+        "junction": {
+          "pct": -68.9,
+          "plusMinus": 3.4
+        },
+        "city": {
+          "pct": -0.3,
+          "plusMinus": 0.8
+        },
+        "peopleWait": {
+          "pct": -0.7,
+          "plusMinus": 2.6
+        },
+        "arrived": {
+          "pct": -0.6,
+          "plusMinus": 0.9
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -24.2,
+          "plusMinus": 8.1
+        },
+        "junction": {
+          "pct": -64.8,
+          "plusMinus": 3.8
+        },
+        "city": {
+          "pct": 0.3,
+          "plusMinus": 0.7
+        },
+        "peopleWait": {
+          "pct": -6.7,
+          "plusMinus": 3.5
+        },
+        "arrived": {
+          "pct": 0,
+          "plusMinus": 1.2
+        }
+      }
+    },
+    {
+      "nodeId": "n254708690",
+      "name": "Isarog Street and Panganiban Drive",
+      "x": 467,
+      "y": -132,
+      "zoneNodeIds": [
+        "n254708686",
+        "n254708690",
+        "n254709109",
+        "n254709125",
+        "n254709130",
+        "n254709409",
+        "n254709411",
+        "n254715456",
+        "n254716242",
+        "n254716303",
+        "n254716599",
+        "n254716606",
+        "n254716796",
+        "n254721284",
+        "n254721297",
+        "n2035881099",
+        "n5707014696",
+        "n5707014697",
+        "n7418877241"
+      ],
+      "delaySharePct": 2.3,
+      "delayedVehicles": 2.7,
+      "causesPct": {
+        "red_light": 42,
+        "people": 0,
+        "pickup": 1,
+        "road_ahead_full": 0,
+        "giving_way": 25,
+        "slow_moving": 32
+      },
+      "emptyGreenPct": 32,
+      "verdict": "helps",
+      "edits": [
+        {
+          "type": "close_edge",
+          "edgeId": "e215"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254709411"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254708690"
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e71@56",
+          "marked": true
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e71@5",
+          "marked": false
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 16,
+        "area": {
+          "pct": -48.5,
+          "plusMinus": 5.1
+        },
+        "junction": {
+          "pct": -47.9,
+          "plusMinus": 6.5
+        },
+        "city": {
+          "pct": 0.1,
+          "plusMinus": 0.7
+        },
+        "peopleWait": {
+          "pct": -1.2,
+          "plusMinus": 4.6
+        },
+        "arrived": {
+          "pct": -0.5,
+          "plusMinus": 0.8
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -51,
+          "plusMinus": 5.4
+        },
+        "junction": {
+          "pct": -48.7,
+          "plusMinus": 9.2
+        },
+        "city": {
+          "pct": 1.2,
+          "plusMinus": 1.3
+        },
+        "peopleWait": {
+          "pct": -8.9,
+          "plusMinus": 5.7
+        },
+        "arrived": {
+          "pct": -0.5,
+          "plusMinus": 0.8
+        }
+      }
+    },
+    {
+      "nodeId": "n254710061",
+      "name": "Kayangga Street and Kayanga Road",
+      "x": 1179,
+      "y": 625,
+      "zoneNodeIds": [
+        "n193253039",
+        "n254710053",
+        "n254710061",
+        "n254710065",
+        "n254710074",
+        "n254710131",
+        "n254710160",
+        "n254710172",
+        "n254710199",
+        "n254710201",
+        "n254713549",
+        "n254713658",
+        "n254714182",
+        "n254714201",
+        "n254714210",
+        "n254714442",
+        "n254714612",
+        "n254714641",
+        "n254714756",
+        "n254714765",
+        "n254714809",
+        "n254714954",
+        "n254715196",
+        "n1993231114",
+        "n2511437692",
+        "n8725065547",
+        "n9747886744",
+        "n10578117119",
+        "n13958319346",
+        "n13982141809",
+        "n13982141877",
+        "n13982296604",
+        "n13982296605",
+        "n13982296634",
+        "n13982296637",
+        "n13982296640",
+        "n13982296643",
+        "n13982296649"
+      ],
+      "delaySharePct": 2.2,
+      "delayedVehicles": 2.6,
+      "causesPct": {
+        "red_light": 58,
+        "people": 0,
+        "pickup": 1,
+        "road_ahead_full": 0,
+        "giving_way": 17,
+        "slow_moving": 23
+      },
+      "emptyGreenPct": 21,
+      "verdict": "helps",
+      "edits": [
+        {
+          "type": "close_edge",
+          "edgeId": "e330"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254710061"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254710065"
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 15,
+        "area": {
+          "pct": -20.1,
+          "plusMinus": 8.5
+        },
+        "junction": {
+          "pct": -43.2,
+          "plusMinus": 5.4
+        },
+        "city": {
+          "pct": 0.8,
+          "plusMinus": 2
+        },
+        "peopleWait": {
+          "pct": 2.8,
+          "plusMinus": 4
+        },
+        "arrived": {
+          "pct": -1.7,
+          "plusMinus": 1.8
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -19.3,
+          "plusMinus": 5.3
+        },
+        "junction": {
+          "pct": -34.1,
+          "plusMinus": 5.2
+        },
+        "city": {
+          "pct": 2,
+          "plusMinus": 2.6
+        },
+        "peopleWait": {
+          "pct": -1.6,
+          "plusMinus": 4.2
+        },
+        "arrived": {
+          "pct": -0.7,
+          "plusMinus": 3
+        }
+      }
+    }
+  ]
+}

@@ -25,7 +25,8 @@ export function describeEffect(e: RuleEffect, where: string): string {
   return `Time on the road went ${better ? "down" : "up"} ${pct}, from ${times}. It was ${better ? "better" : "worse"} in ${count} of ${runs}.`;
 }
 
-const { city, close, green, off } = RULE_EFFECTS;
+const { city, close, green, off, smartLight, newLight, addCrosswalk, removeCrosswalk } =
+  RULE_EFFECTS;
 
 function longestRed({ longestRedSec: { before, after } }: typeof city.ai): string {
   return `The longest red with someone waiting went from ${Math.round(before)} s to ${Math.round(after)} s.`;
@@ -77,6 +78,7 @@ export const PARKING_GUIDE: RuleGuide = {
 };
 
 const ROADS = "at the busiest two-way roads in the morning rush";
+const WALKS = "on the busiest roads in the morning rush";
 const LIGHTS = "at the busiest lights in the morning rush";
 
 export const CLOSE_ROAD_GUIDE: RuleGuide = {
@@ -100,9 +102,31 @@ export const GREEN_TIME_GUIDE: RuleGuide = {
   tested: `Up to 15 seconds more for the first direction: ${describeEffect(green, LIGHTS)}`,
 };
 
+export const SMART_LIGHT_GUIDE: RuleGuide = {
+  what: "Every 5 seconds, this one light picks the side with the most vehicles close to it.",
+  helps: "It stops giving green to an empty street while others wait.",
+  costs: "It needs sensors at this junction, and nobody can predict when the next green comes.",
+  tested: `Across the city: ${describeEffect(smartLight, LIGHTS)} AI suggestions shows what it did near each junction.`,
+};
+
+export const NEW_LIGHT_GUIDE: RuleGuide = {
+  what: "Directions take turns on green, with crosswalks at the corners.",
+  helps: "A side street that never finds a gap gets its turn, and people cross safely.",
+  costs: "Everyone now stops at red, even when nobody comes the other way.",
+  tested: describeEffect(newLight, "at the busiest junctions without a light in the morning rush"),
+};
+
+export const CROSSWALK_GUIDE: RuleGuide = {
+  what: "Drivers stop for people on a crosswalk. Without one, people wait for a gap to cross.",
+  helps: "People cross sooner and in one place.",
+  costs: "Vehicles stop more often, and a crosswalk close to a junction can back traffic into it.",
+  tested: `A new one: ${describeEffect(addCrosswalk, WALKS)} Taking one away: ${describeEffect(removeCrosswalk, WALKS)}`,
+};
+
 export const SIGNAL_OFF_GUIDE: RuleGuide = {
   what: "The light goes dark and drivers give way to each other.",
   helps: "On a quiet corner nobody waits at red for an empty street.",
-  costs: "At a busy corner a steady stream can keep the side street waiting.",
+  costs:
+    "At a busy corner a steady stream can keep the side street waiting. Nobody crashes in this simulation, so it cannot show that danger.",
   tested: describeEffect(off, LIGHTS),
 };

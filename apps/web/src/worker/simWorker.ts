@@ -1,4 +1,6 @@
 import {
+  applyBuildEdits,
+  buildKey,
   type ScenarioEdit,
   type SimMetrics,
   type SimNetwork,
@@ -30,6 +32,8 @@ const BASELINE_SAMPLE_INTERVAL_TICKS = 25; // 2.5 s sim time
 const BASELINE_CACHE_MAX_TICKS = 12000; // Keep full replay cache for first 20 min; slide cleanly beyond that
 const BASELINE_STEPS_PER_CYCLE = 14;
 const BASELINE_BUDGET_MS = 8; // Wall-clock cap so catch-up never overruns a cycle on slow phones
+/** The first minutes fill an empty city, so they say little about a junction. */
+const AREA_WARMUP_TICKS = 1800;
 const SERIES_INTERVAL_TICKS = 50; // 5.0 s chart buckets
 const MAX_SERIES_POINTS = 36;
 
@@ -39,9 +43,32 @@ interface BaseRunConfig {
   spawnRatePerMin: number;
   timeOfDay: TimeOfDayId;
   baseCurbParking: boolean;
+  watchedNodeIds: readonly string[];
+}
+
+/** Average delay near the watched junctions, sampled as the run goes. */
+class AreaMeter {
+  private sum = 0;
+  private samples = 0;
+
+  read(target: TrafficSimulation, tick: number): number | null {
+    if (watchedNodes.size === 0) return null;
+    if (tick > AREA_WARMUP_TICKS) {
+      for (const [node, delay] of target.getDelayByNode()) {
+        if (watchedNodes.has(node)) this.sum += delay;
+      }
+      this.samples += 1;
+    }
+    return this.samples > 0 ? this.sum / this.samples : null;
+  }
 }
 
 let cachedNetwork: SimNetwork | null = null;
+let watchedNodes = new Set<number>();
+let liveArea = new AreaMeter();
+let baselineArea = new AreaMeter();
+/** What the last street paint sent to the page was built from. */
+let sentBuildKey = "";
 let sim: TrafficSimulation | null = null;
 let currentRunId = 0;
 let running = false;
@@ -68,10 +95,13 @@ let lastSeriesBucketTick = -1;
 let liveTick = 0;
 
 function makeBaselineKey(cfg: BaseRunConfig): string {
-  return `${cfg.seed}:${cfg.timeOfDay}:${cfg.maxVehicles}:${cfg.spawnRatePerMin}:${cfg.baseCurbParking ? 1 : 0}`;
+  return `${cfg.seed}:${cfg.timeOfDay}:${cfg.maxVehicles}:${cfg.spawnRatePerMin}:${cfg.baseCurbParking ? 1 : 0}:${cfg.watchedNodeIds.join()}`;
 }
 
-function captureBaselineSample(targetSim: TrafficSimulation): BaselineComparisonSample {
+function captureBaselineSample(
+  targetSim: TrafficSimulation,
+  area: AreaMeter,
+): BaselineComparisonSample {
   const m = targetSim.getMetrics(false);
   return {
     tick: m.tick,
@@ -83,6 +113,7 @@ function captureBaselineSample(targetSim: TrafficSimulation): BaselineComparison
     totalAbandoned: m.totalAbandoned,
     totalTowed: m.totalTowed,
     activeCount: m.activeCount,
+    areaDelay: area.read(targetSim, m.tick),
   };
 }
 
@@ -120,7 +151,8 @@ function ensureBaselineSim(): void {
     timeOfDay: baseConfig.timeOfDay,
     enableCurbParking: baseConfig.baseCurbParking,
   });
-  baselineSamples.set(0, captureBaselineSample(baselineSim));
+  baselineArea = new AreaMeter();
+  baselineSamples.set(0, captureBaselineSample(baselineSim, baselineArea));
 }
 
 /**
@@ -150,7 +182,7 @@ function advanceBaselineChunk(currentSimTick: number): boolean {
     baselineCurrentTick += 1;
     stepped += 1;
     if (baselineCurrentTick % BASELINE_SAMPLE_INTERVAL_TICKS === 0) {
-      baselineSamples.set(baselineCurrentTick, captureBaselineSample(baselineSim));
+      baselineSamples.set(baselineCurrentTick, captureBaselineSample(baselineSim, baselineArea));
       // Keep the full 0..20 min replay cache intact, and evict only mid-tail entries past 20 min
       if (baselineCurrentTick > BASELINE_CACHE_MAX_TICKS) {
         const pruneTick = baselineCurrentTick - BASELINE_SAMPLE_INTERVAL_TICKS * 8;
@@ -283,7 +315,9 @@ function emitSnapshot(
 function stepLiveSim(live: TrafficSimulation): void {
   live.step();
   liveTick += 1;
-  if (liveTick % BASELINE_SAMPLE_INTERVAL_TICKS === 0) editedSample = captureBaselineSample(live);
+  if (liveTick % BASELINE_SAMPLE_INTERVAL_TICKS === 0) {
+    editedSample = captureBaselineSample(live, liveArea);
+  }
 }
 
 function stepLoop(): void {
@@ -358,14 +392,18 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
           spawnRatePerMin: msg.spawnRatePerMin,
           timeOfDay: msg.timeOfDay,
           baseCurbParking: true,
+          watchedNodeIds: [],
         };
+        watchedNodes = new Set();
+        liveArea = new AreaMeter();
         activeEdits = msg.edits;
+        sentBuildKey = buildKey(activeEdits);
         editedMidRun = false;
         liveTick = 0;
         editedSample = null;
         invalidateBaselineCache();
 
-        sim = new TrafficSimulation(msg.network, {
+        sim = new TrafficSimulation(applyBuildEdits(msg.network, activeEdits), {
           seed: msg.seed,
           maxVehicles: msg.maxVehicles,
           spawnRatePerMin: msg.spawnRatePerMin,
@@ -456,7 +494,12 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
           spawnRatePerMin: msg.spawnRatePerMin,
           timeOfDay: msg.timeOfDay,
           baseCurbParking: true,
+          watchedNodeIds: msg.watchedNodeIds,
         };
+        watchedNodes = new Set(
+          msg.watchedNodeIds.map((id) => cachedNetwork?.nodes.findIndex((n) => n.id === id) ?? -1),
+        );
+        liveArea = new AreaMeter();
         const nextKey = makeBaselineKey(nextBaseConfig);
         baseConfig = nextBaseConfig;
         // Past the full-cache window old samples were pruned, so a replay needs a fresh twin
@@ -472,7 +515,7 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
         liveTick = 0;
         editedSample = null;
 
-        sim = new TrafficSimulation(cachedNetwork, {
+        sim = new TrafficSimulation(applyBuildEdits(cachedNetwork, activeEdits), {
           seed: msg.seed,
           maxVehicles: msg.maxVehicles,
           spawnRatePerMin: msg.spawnRatePerMin,
@@ -493,7 +536,10 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
         lastObstacleVersion = -1;
         lastWallMs = Date.now();
         lastMetricsMs = 0;
-        emitSnapshot(true, true, false);
+        const nextBuildKey = buildKey(activeEdits);
+        const rebuilt = nextBuildKey !== sentBuildKey;
+        sentBuildKey = nextBuildKey;
+        emitSnapshot(true, true, rebuilt);
         break;
       }
       case "follow_vehicle": {

@@ -12,6 +12,7 @@ An interactive 3D browser sandbox for simulating traffic on Naga City's real Ope
 - **M6 (Visuals):** Realistic citywide 3D scenery, landmarks, smooth traffic colors and a simpler interface. See [docs/handoff/m6.md](docs/handoff/m6.md).
 - **M7 (People):** Pedestrians who cross, gather and catch rides, and vehicles that stop for them. See [docs/handoff/m7.md](docs/handoff/m7.md).
 - **M8 (Guide):** Every rule and number explained in plain words with results measured in the simulator, and a hands-on tutorial. See [docs/handoff/m8.md](docs/handoff/m8.md).
+- **M9 (AI suggestions):** Tours of the 8 worst traffic spots with changes found and tested by a search in the simulator, plus new lights, movable lights, crosswalks and smart lights. See [docs/handoff/m9.md](docs/handoff/m9.md).
 
 ## Local development
 

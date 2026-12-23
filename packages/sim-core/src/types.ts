@@ -99,6 +99,8 @@ export interface SimNetwork {
   readonly edges: readonly SimEdge[];
   readonly pois: readonly SimPoi[];
   readonly crossings?: readonly SimCrossing[];
+  /** Crosswalks painted or removed in the sandbox, by crossing place. */
+  readonly crosswalkOverrides?: Readonly<Record<string, boolean>>;
 }
 
 /**
@@ -399,9 +401,34 @@ export interface StopLinePaint {
   readonly widthM: number;
 }
 
+/** A place where people cross, with or without a crosswalk. */
+export interface CrossingPlace {
+  readonly id: string;
+  readonly edgeId: string;
+  readonly reverseEdgeId: string | null;
+  /** Distance (m) along `edgeId`. */
+  readonly s: number;
+  readonly x: number;
+  readonly y: number;
+  readonly marked: boolean;
+}
+
+/** What vehicles near a junction are held up by. */
+export type DelayCause =
+  | "red_light"
+  | "people"
+  | "pickup"
+  | "road_ahead_full"
+  /** Stopped or crawling at the front of a queue, waiting for a gap in other traffic. */
+  | "giving_way"
+  /** Under the speed limit but rolling: pulling away, turning, or behind something slow. */
+  | "slow_moving";
+
 export interface StreetPaint {
   readonly crosswalks: readonly CrosswalkPaint[];
   readonly stopLines: readonly StopLinePaint[];
+  /** Every place with room for a crosswalk. */
+  readonly crossingPlaces: readonly CrossingPlace[];
 }
 
 export interface SimMetrics {

@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useMemo } from "react";
 
+import { MoveLightControls, RoadBuildControls } from "@/components/hud/BuildControls";
 import { EditsPanel } from "@/components/hud/EditsPanel";
 import {
   FollowedVehicleCard,
@@ -11,8 +12,17 @@ import {
 import { Button } from "@/components/ui/button";
 import type { EdgeData, NetworkFile, NodeData } from "@/data/schemas";
 import { deriveSignalControlFromEdits, useAppStore } from "@/store/useAppStore";
+import { useBuiltNetwork } from "@/store/useBuiltNetwork";
 
-function RoadSelection({ edge, reverseEdgeId }: { edge: EdgeData; reverseEdgeId: string | null }) {
+function RoadSelection({
+  edge,
+  reverseEdgeId,
+  network,
+}: {
+  edge: EdgeData;
+  reverseEdgeId: string | null;
+  network: NetworkFile;
+}) {
   const edits = useAppStore((s) => s.sandboxEdits);
   const closedEdgeIds = useAppStore((s) => s.closedEdgeIds);
   const oneWayIds = useAppStore((s) => s.oneWayOverrideEdgeIds);
@@ -41,19 +51,24 @@ function RoadSelection({ edge, reverseEdgeId }: { edge: EdgeData; reverseEdgeId:
         if (reverseEdgeId) toggleOneWay(reverseEdgeId);
       }}
       onClear={() => selectEdge(null)}
-    />
+    >
+      <RoadBuildControls edge={edge} network={network} />
+    </SelectedRoadCard>
   );
 }
 
-function SignalSelection({ node }: { node: NodeData }) {
+function SignalSelection({ node, network }: { node: NodeData; network: NetworkFile }) {
   const edits = useAppStore((s) => s.sandboxEdits);
   const disabledIds = useAppStore((s) => s.disabledSignalNodeIds);
   const timings = useAppStore((s) => s.signalTimings);
   const liveState = useAppStore((s) => s.selectedSignalState);
   const setPhaseGreen = useAppStore((s) => s.setSignalPhaseGreen);
   const toggleEnabled = useAppStore((s) => s.toggleSignalEnabled);
+  const toggleSmart = useAppStore((s) => s.toggleSmartLight);
+  const toggleNew = useAppStore((s) => s.toggleNewSignal);
   const selectNode = useAppStore((s) => s.selectNode);
 
+  const isNew = edits.some((e) => e.type === "add_signal" && e.nodeId === node.id);
   const greens = (node.signalConfig?.phases ?? []).map((p, i) => {
     const edit = edits.find(
       (e) => e.type === "set_signal_timing" && e.nodeId === node.id && e.phaseIndex === i,
@@ -73,14 +88,20 @@ function SignalSelection({ node }: { node: NodeData }) {
         disabledIds.includes(node.id)
       }
       onSetPhaseGreen={(phase, next, base) => setPhaseGreen(node.id, phase, next, base)}
-      onToggleEnabled={() => toggleEnabled(node.id)}
+      isNew={isNew}
+      isSmart={edits.some((e) => e.type === "set_smart_light" && e.nodeId === node.id)}
+      onToggleSmart={() => toggleSmart(node.id)}
+      onToggleEnabled={() => (isNew ? toggleNew(node.id) : toggleEnabled(node.id))}
       onClear={() => selectNode(null)}
-    />
+    >
+      <MoveLightControls node={node} network={network} />
+    </SelectedSignalCard>
   );
 }
 
 /** Right side on wide screens, bottom sheet on phones. Empty, and so hidden, most of the time. */
-export function SidePanel({ network }: { network: NetworkFile }) {
+export function SidePanel({ network: base }: { network: NetworkFile }) {
+  const network = useBuiltNetwork(base);
   const open = useAppStore((s) => s.inspectorOpen);
   const selectedEdgeId = useAppStore((s) => s.selectedEdgeId);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
@@ -113,7 +134,9 @@ export function SidePanel({ network }: { network: NetworkFile }) {
   }, [network.edges]);
 
   const edge = selectedEdgeId ? edgeById.get(selectedEdgeId) : undefined;
-  const node = selectedNodeId ? network.nodes.find((n) => n.id === selectedNodeId) : undefined;
+  const node = selectedNodeId
+    ? network.nodes.find((n) => n.id === selectedNodeId && n.control === "signal")
+    : undefined;
   const station = selectedStationId
     ? stations.find((st) => st.id === selectedStationId)
     : undefined;
@@ -149,8 +172,14 @@ export function SidePanel({ network }: { network: NetworkFile }) {
           onClear={() => selectStation(null)}
         />
       )}
-      {edge && <RoadSelection edge={edge} reverseEdgeId={reverseOf.get(edge.id) ?? null} />}
-      {node && <SignalSelection node={node} />}
+      {edge && (
+        <RoadSelection
+          edge={edge}
+          reverseEdgeId={reverseOf.get(edge.id) ?? null}
+          network={network}
+        />
+      )}
+      {node && <SignalSelection node={node} network={network} />}
       {hasSelection && showEdits && <div className="h-px shrink-0 bg-border" />}
       {showEdits && <EditsPanel edgeById={edgeById} />}
     </aside>

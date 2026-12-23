@@ -19,6 +19,8 @@ interface SignalSlot {
   readonly nodeId: string;
   readonly phases: readonly CompiledPhase[];
   enabled: boolean;
+  /** Follows requests even when the other signals run fixed times. */
+  smart: boolean;
   phaseIndex: number;
   light: SignalLight;
   elapsedTicks: number;
@@ -72,6 +74,7 @@ export class SignalController {
         nodeId: node.id,
         phases: compiled,
         enabled: true,
+        smart: false,
         phaseIndex: 0,
         light: "green",
         elapsedTicks: 0,
@@ -140,12 +143,26 @@ export class SignalController {
 
   private greenLimitTicks(slot: SignalSlot, cur: CompiledPhase): number {
     // A signal with one phase has nothing to choose, so it keeps its configured cycle
-    if (!this.adaptive || slot.phases.length < 2) return cur.greenTicks;
+    if (!(this.adaptive || slot.smart) || slot.phases.length < 2) return cur.greenTicks;
     return Math.round(cur.phase.maxGreenSec * this.ticksPerSecond);
   }
 
   setAdaptive(adaptive: boolean): void {
     this.adaptive = adaptive;
+  }
+
+  setSmart(nodeId: string): void {
+    const slot = this.slotsByNodeId.get(nodeId);
+    if (slot) slot.smart = true;
+  }
+
+  isSmart(nodeIndex: number): boolean {
+    return this.slotsByNodeIndex.get(nodeIndex)?.smart ?? false;
+  }
+
+  /** Whether any signal chooses its own phase. */
+  hasSmart(): boolean {
+    return this.orderedSlots.some((slot) => slot.smart);
   }
 
   /** Whether `requestPhaseSwitch` would accept a different phase now. */
@@ -221,6 +238,7 @@ export class SignalController {
       const slot = this.orderedSlots[i];
       if (!slot) continue;
       slot.enabled = true;
+      slot.smart = false;
       for (let p = 0; p < slot.phases.length; p++) {
         const ph = slot.phases[p];
         if (ph) ph.greenTicks = ph.defaultGreenTicks;
@@ -242,6 +260,7 @@ export class SignalController {
       const slot = this.orderedSlots[i];
       if (!slot) continue;
       out.push(slot.nodeIndex, slot.enabled ? 1 : 0);
+      if (slot.smart) out.push(-1);
       for (let p = 0; p < slot.phases.length; p++) {
         out.push(slot.phases[p]?.greenTicks ?? 0);
       }

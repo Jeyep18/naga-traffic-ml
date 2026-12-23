@@ -28,7 +28,8 @@ function useTutorialSync() {
   }, [step, edits, comparison, sync]);
 }
 
-function RunProgress() {
+/** Starts the fair test and shows how far it is. */
+export function RunProgress({ runSec = TUTORIAL_RUN_SEC }: { runSec?: number }) {
   const seconds = useAppStore((s) => {
     const c = s.baselineComparison;
     return c && !c.editedMidRun ? (c.editedSample?.simTimeSec ?? 0) : 0;
@@ -42,14 +43,14 @@ function RunProgress() {
       </Button>
     );
   }
-  const share = Math.min(1, seconds / TUTORIAL_RUN_SEC);
+  const share = Math.min(1, seconds / runSec);
   return (
     <div>
       <div
         role="progressbar"
         aria-label="Simulated time watched"
         aria-valuemin={0}
-        aria-valuemax={TUTORIAL_RUN_SEC / 60}
+        aria-valuemax={runSec / 60}
         aria-valuenow={Math.floor(seconds / 60)}
         className="h-1.5 overflow-hidden rounded-full bg-secondary"
       >
@@ -59,7 +60,7 @@ function RunProgress() {
         />
       </div>
       <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-        {Math.floor(seconds / 60)} of {TUTORIAL_RUN_SEC / 60} simulated minutes
+        {Math.floor(seconds / 60)} of {runSec / 60} simulated minutes
       </p>
     </div>
   );
