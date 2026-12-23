@@ -149,27 +149,27 @@ function mergeGeosWithColors(
  * and a neutral dark backing plate on -X so legal outbound traffic does not see prohibition.
  */
 export function buildNoEntrySignGeometry(): THREE.BufferGeometry {
-  const post = new THREE.CylinderGeometry(0.08, 0.1, 2.7, 6);
-  post.translate(0, 1.35, 0);
+  const post = new THREE.CylinderGeometry(0.035, 0.035, 2.85, 8);
+  post.translate(0, 1.42, 0);
 
   // Neutral slate backing plate on -X (rear of sign facing legal outbound traffic)
-  const backDisc = new THREE.CylinderGeometry(0.62, 0.62, 0.06, 16);
+  const backDisc = new THREE.CylinderGeometry(0.38, 0.38, 0.025, 28);
   backDisc.rotateZ(Math.PI * 0.5);
-  backDisc.translate(-0.03, 2.85, 0);
+  backDisc.translate(0.035, 2.5, 0);
 
   // Red circular sign face strictly on +X (facing wrong-way approaches)
-  const frontDisc = new THREE.CylinderGeometry(0.62, 0.62, 0.06, 16);
+  const frontDisc = new THREE.CylinderGeometry(0.38, 0.38, 0.025, 28);
   frontDisc.rotateZ(Math.PI * 0.5);
-  frontDisc.translate(0.03, 2.85, 0);
+  frontDisc.translate(0.06, 2.5, 0);
 
   // White prohibition bar strictly on the front (+X) face
-  const barFront = new THREE.BoxGeometry(0.05, 0.24, 0.88);
-  barFront.translate(0.075, 2.85, 0);
+  const barFront = new THREE.BoxGeometry(0.012, 0.11, 0.56);
+  barFront.translate(0.078, 2.5, 0);
 
   return mergeGeosWithColors([
-    { geo: post, color: "#334155" },
-    { geo: backDisc, color: "#334155" },
-    { geo: frontDisc, color: "#dc2626" },
+    { geo: post, color: "#8c9296" },
+    { geo: backDisc, color: "#7d8387" },
+    { geo: frontDisc, color: "#c2241f" },
     { geo: barFront, color: "#f8fafc" },
   ]);
 }
@@ -179,30 +179,30 @@ export function buildNoEntrySignGeometry(): THREE.BufferGeometry {
  * Slender dark pole + downward-pointing red-bordered white triangle (+X) + neutral slate backing (-X).
  */
 export function buildYieldSignGeometry(): THREE.BufferGeometry {
-  const post = new THREE.CylinderGeometry(0.07, 0.09, 2.4, 6);
-  post.translate(0, 1.2, 0);
+  const post = new THREE.CylinderGeometry(0.035, 0.035, 2.7, 8);
+  post.translate(0, 1.35, 0);
 
   // Neutral dark backing plate on -X (apex pointing strictly DOWN: rotateZ(+PI/2) then rotateX(-PI/6))
-  const backTri = new THREE.CylinderGeometry(0.62, 0.62, 0.05, 3);
+  const backTri = new THREE.CylinderGeometry(0.5, 0.5, 0.02, 3);
   backTri.rotateZ(Math.PI * 0.5);
   backTri.rotateX(-Math.PI / 6);
-  backTri.translate(-0.03, 2.55, 0);
+  backTri.translate(0.035, 2.35, 0);
 
   // Red downward-pointing triangle face on +X
-  const outerTri = new THREE.CylinderGeometry(0.62, 0.62, 0.06, 3);
+  const outerTri = new THREE.CylinderGeometry(0.5, 0.5, 0.025, 3);
   outerTri.rotateZ(Math.PI * 0.5);
   outerTri.rotateX(-Math.PI / 6);
-  outerTri.translate(0.025, 2.55, 0);
+  outerTri.translate(0.058, 2.35, 0);
 
-  const innerTri = new THREE.CylinderGeometry(0.38, 0.38, 0.04, 3);
+  const innerTri = new THREE.CylinderGeometry(0.32, 0.32, 0.012, 3);
   innerTri.rotateZ(Math.PI * 0.5);
   innerTri.rotateX(-Math.PI / 6);
-  innerTri.translate(0.065, 2.55, 0);
+  innerTri.translate(0.075, 2.35, 0);
 
   return mergeGeosWithColors([
-    { geo: post, color: "#475569" },
-    { geo: backTri, color: "#334155" },
-    { geo: outerTri, color: "#dc2626" },
+    { geo: post, color: "#8c9296" },
+    { geo: backTri, color: "#7d8387" },
+    { geo: outerTri, color: "#c2241f" },
     { geo: innerTri, color: "#f8fafc" },
   ]);
 }
@@ -263,6 +263,7 @@ export function RoadRulesLayer({ nodes, edges }: RoadRulesLayerProps) {
           ref={noEntryRef}
           args={[noEntryGeo, undefined, signs.noEntry.length]}
           frustumCulled={false}
+          castShadow
           raycast={NO_RAYCAST}
         >
           <meshStandardMaterial vertexColors roughness={0.55} metalness={0.08} />
@@ -273,6 +274,7 @@ export function RoadRulesLayer({ nodes, edges }: RoadRulesLayerProps) {
           ref={yieldRef}
           args={[yieldGeo, undefined, signs.yieldSigns.length]}
           frustumCulled={false}
+          castShadow
           raycast={NO_RAYCAST}
         >
           <meshStandardMaterial vertexColors roughness={0.55} metalness={0.08} />

@@ -1,23 +1,21 @@
 # PRODUCT.md
 
-A first draft from the README and the plan. Please correct anything that is wrong.
-
 ## Register
 
 product
 
 ## Users
 
-- People curious about Naga City traffic, on a laptop or a mid-range Android phone, exploring for a few minutes with no training.
+- People curious about Naga City traffic, on a laptop or a mid-range Android phone, with no background in traffic or simulation.
 - The author, who is learning simulation, 3D and machine learning.
 
 ## Product purpose
 
-Watch traffic on Naga's real street layout, change a road or a traffic light, and see what happens. It is a learning sandbox, not a forecast of real traffic.
+Watch traffic on Naga's real street layout, change a road or a traffic light, and see what happens. Later milestones add people on foot, plain explanations of every rule and number, and guided tours of the worst junctions with fixes the AI found in the simulator. It is a learning sandbox, not a forecast of real traffic.
 
 ## Brand and tone
 
-Plain, friendly and precise. Short labels, real place names, honest numbers. Say when something is estimated.
+Plain, friendly and precise. Short labels, real place names, honest numbers. Say when something is estimated, and when a change does not help.
 
 ## Look
 
@@ -35,3 +33,4 @@ A realistic miniature of the city: true sizes, believable materials and daylight
 2. Traffic color is the strongest color on screen, and it changes smoothly.
 3. Real where data exists, labelled "estimated" where it does not.
 4. Works on a phone, and with a keyboard.
+5. Explain before asking: a newcomer should know what a control does and whether a number is good or bad.

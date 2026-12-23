@@ -20,13 +20,75 @@ export function seedFrom(id: string, salt = 0): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+const NO_UV: readonly number[] = [];
+
+function faceNormal(p: Vec3, q: Vec3, r: Vec3): Vec3 | null {
+  const ux = q[0] - p[0];
+  const uy = q[1] - p[1];
+  const uz = q[2] - p[2];
+  const vx = r[0] - p[0];
+  const vy = r[1] - p[1];
+  const vz = r[2] - p[2];
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz);
+  return len < 1e-9 ? null : [nx / len, ny / len, nz / len];
+}
+
+/** Number list backed by a typed array, so big meshes do not go through slow JS arrays. */
+class Floats {
+  private data = new Float32Array(1024);
+  length = 0;
+
+  push4(a: number, b: number, c: number, d: number) {
+    if (this.length + 4 > this.data.length) {
+      const bigger = new Float32Array(this.data.length * 2);
+      bigger.set(this.data);
+      this.data = bigger;
+    }
+    this.data[this.length++] = a;
+    this.data[this.length++] = b;
+    this.data[this.length++] = c;
+    this.data[this.length++] = d;
+  }
+
+  values(): Float32Array {
+    return this.data.subarray(0, this.length);
+  }
+}
+
+/** Keep only the first three of every four numbers. */
+function dropFourth(source: Float32Array): Float32Array {
+  const out = new Float32Array((source.length / 4) * 3);
+  for (let i = 0, o = 0; i < source.length; i += 4) {
+    out[o++] = source[i] ?? 0;
+    out[o++] = source[i + 1] ?? 0;
+    out[o++] = source[i + 2] ?? 0;
+  }
+  return out;
+}
+
+function toHalf(source: Float32Array): THREE.Float16BufferAttribute {
+  const out = new Uint16Array(source.length);
+  for (let i = 0; i < source.length; i++) out[i] = THREE.DataUtils.toHalfFloat(source[i] ?? 0);
+  return new THREE.Float16BufferAttribute(out, 4);
+}
+
+function toSignedBytes(source: Float32Array): THREE.BufferAttribute {
+  const out = new Int8Array(source.length);
+  for (let i = 0; i < source.length; i++) out[i] = Math.round((source[i] ?? 0) * 127);
+  return new THREE.BufferAttribute(out, 4, true);
+}
+
 /** Collects flat-shaded triangles with color and two custom vec4 attributes. */
 export class MeshBuilder {
-  private readonly pos: number[] = [];
-  private readonly nor: number[] = [];
-  private readonly col: number[] = [];
-  private readonly a: number[] = [];
-  private readonly b: number[] = [];
+  private readonly pos = new Floats();
+  private readonly nor = new Floats();
+  private readonly col = new Floats();
+  private readonly a = new Floats();
+  private readonly b = new Floats();
+  private readonly index: number[] = [];
 
   color: Rgb = [1, 1, 1];
   /** Second custom attribute, constant until changed. */
@@ -35,7 +97,23 @@ export class MeshBuilder {
   roundFrom: Vec3 | null = null;
 
   get triangleCount(): number {
-    return this.pos.length / 9;
+    return this.index.length / 3;
+  }
+
+  private vertex(p: Vec3, n: Vec3, u: number, v: number, extent: readonly [number, number]) {
+    const c = this.roundFrom;
+    const at = this.pos.length / 4;
+    this.pos.push4(p[0], p[1], p[2], 0);
+    if (c) {
+      const d = Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]) || 1;
+      this.nor.push4((p[0] - c[0]) / d, (p[1] - c[1]) / d, (p[2] - c[2]) / d, 0);
+    } else {
+      this.nor.push4(n[0], n[1], n[2], 0);
+    }
+    this.col.push4(this.color[0], this.color[1], this.color[2], 1);
+    this.a.push4(u, v, extent[0], extent[1]);
+    this.b.push4(...this.tag);
+    return at;
   }
 
   /** Counter-clockwise triangle. `uv` holds the first custom attribute's x and y per corner. */
@@ -43,48 +121,33 @@ export class MeshBuilder {
     p: Vec3,
     q: Vec3,
     r: Vec3,
-    uv?: readonly number[],
+    uv: readonly number[] = NO_UV,
     extent: readonly [number, number] = [0, 0],
   ) {
-    const ux = q[0] - p[0];
-    const uy = q[1] - p[1];
-    const uz = q[2] - p[2];
-    const vx = r[0] - p[0];
-    const vy = r[1] - p[1];
-    const vz = r[2] - p[2];
-    const nx = uy * vz - uz * vy;
-    const ny = uz * vx - ux * vz;
-    const nz = ux * vy - uy * vx;
-    const len = Math.hypot(nx, ny, nz);
-    if (len < 1e-9) return;
-    this.pos.push(...p, ...q, ...r);
-    const corners = [p, q, r];
-    for (let i = 0; i < 3; i++) {
-      const v = corners[i];
-      const c = this.roundFrom;
-      if (c && v) {
-        const d = Math.hypot(v[0] - c[0], v[1] - c[1], v[2] - c[2]) || 1;
-        this.nor.push((v[0] - c[0]) / d, (v[1] - c[1]) / d, (v[2] - c[2]) / d);
-      } else {
-        this.nor.push(nx / len, ny / len, nz / len);
-      }
-      this.col.push(...this.color);
-      this.a.push(uv?.[i * 2] ?? 0, uv?.[i * 2 + 1] ?? 0, extent[0], extent[1]);
-      this.b.push(...this.tag);
-    }
+    const n = faceNormal(p, q, r);
+    if (!n) return;
+    const i = this.vertex(p, n, uv[0] ?? 0, uv[1] ?? 0, extent);
+    this.vertex(q, n, uv[2] ?? 0, uv[3] ?? 0, extent);
+    this.vertex(r, n, uv[4] ?? 0, uv[5] ?? 0, extent);
+    this.index.push(i, i + 1, i + 2);
   }
 
+  /** Flat counter-clockwise quad. */
   quad(
     p: Vec3,
     q: Vec3,
     r: Vec3,
     s: Vec3,
-    uv: readonly number[] = [0, 0, 0, 0, 0, 0, 0, 0],
+    uv: readonly number[] = NO_UV,
     extent: readonly [number, number] = [0, 0],
   ) {
-    const [a0 = 0, a1 = 0, b0 = 0, b1 = 0, c0 = 0, c1 = 0, d0 = 0, d1 = 0] = uv;
-    this.tri(p, q, r, [a0, a1, b0, b1, c0, c1], extent);
-    this.tri(p, r, s, [a0, a1, c0, c1, d0, d1], extent);
+    const n = faceNormal(p, q, r) ?? faceNormal(p, r, s);
+    if (!n) return;
+    const i = this.vertex(p, n, uv[0] ?? 0, uv[1] ?? 0, extent);
+    this.vertex(q, n, uv[2] ?? 0, uv[3] ?? 0, extent);
+    this.vertex(r, n, uv[4] ?? 0, uv[5] ?? 0, extent);
+    this.vertex(s, n, uv[6] ?? 0, uv[7] ?? 0, extent);
+    this.index.push(i, i + 1, i + 2, i, i + 2, i + 3);
   }
 
   /** Box centred at (x, y, z) and turned to face the horizontal unit direction (ux, uz). */
@@ -116,11 +179,13 @@ export class MeshBuilder {
 
   build(nameA: string, nameB: string): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
-    g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
-    g.setAttribute(nameA, new THREE.Float32BufferAttribute(this.a, 4));
-    g.setAttribute(nameB, new THREE.Float32BufferAttribute(this.b, 4));
+    g.setIndex(this.index);
+    g.setAttribute("position", new THREE.BufferAttribute(dropFourth(this.pos.values()), 3));
+    g.setAttribute("normal", toSignedBytes(this.nor.values()));
+    g.setAttribute("color", toHalf(this.col.values()));
+    // Wall measurements stay at full precision: windows are placed from them.
+    g.setAttribute(nameA, new THREE.BufferAttribute(this.a.values().slice(), 4));
+    g.setAttribute(nameB, toHalf(this.b.values()));
     g.computeBoundingSphere();
     return g;
   }

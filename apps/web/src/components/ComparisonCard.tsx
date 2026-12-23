@@ -1,7 +1,6 @@
 import type { SimMetrics } from "@naga/sim-core";
-import { ArrowDownRight, ArrowUpRight, GitCompareArrows, Minus, TimerReset } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Minus, TimerReset } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { BaselineComparisonSnapshot, ComparisonSeriesPoint } from "@/worker/simProtocol";
@@ -45,7 +44,7 @@ function DeltaIndicator({
           ? "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs font-semibold tabular-nums bg-secondary text-primary"
           : "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs font-semibold tabular-nums border border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-fg)]"
       }
-      title={improved ? "Better than baseline" : "Worse than baseline"}
+      title={improved ? "Better than before" : "Worse than before"}
     >
       {delta > 0 ? (
         <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
@@ -53,7 +52,7 @@ function DeltaIndicator({
         <ArrowDownRight className="size-3 shrink-0" aria-hidden="true" />
       )}
       <span>{formatted}</span>
-      <span className="sr-only">{improved ? "better than baseline" : "worse than baseline"}</span>
+      <span className="sr-only">{improved ? "better than before" : "worse than before"}</span>
     </span>
   );
 }
@@ -103,9 +102,9 @@ function SpeedTrendChart({ series }: { series: readonly ComparisonSeriesPoint[] 
   const lastSec = Math.round(series[series.length - 1]?.simTimeSec ?? 0);
 
   return (
-    <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
+    <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>Avg speed (km/h)</span>
+        <span>Average speed (km/h)</span>
         <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1">
             <span className="inline-block w-3 border-t-2 border-dashed border-muted-foreground" />
@@ -199,122 +198,111 @@ export function ComparisonCard({
   const baseSpeedKph = base ? base.avgSpeedMps * 3.6 : 0;
   const hasTravel = Boolean(metrics && base && metrics.totalArrived > 0 && base.totalArrived > 0);
 
-  return (
-    <section
-      aria-label="Before and after baseline comparison"
-      className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-secondary/40 p-2.5"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-foreground">
-          <GitCompareArrows className="size-3.5 text-primary" aria-hidden="true" />
-          Before vs After
-        </div>
-        <Badge variant="secondary" className="tabular-nums">
-          {editCount} {editCount === 1 ? "edit" : "edits"}
-        </Badge>
-      </div>
+  const rows =
+    ready && metrics && base
+      ? [
+          {
+            label: "Average speed",
+            before: `${baseSpeedKph.toFixed(1)} km/h`,
+            after: `${curSpeedKph.toFixed(1)} km/h`,
+            delta: curSpeedKph - baseSpeedKph,
+            higherIsBetter: true,
+            decimals: 1,
+          },
+          {
+            label: "Average trip",
+            before: hasTravel ? `${base.avgTravelTimeSec.toFixed(0)} s` : "",
+            after: hasTravel ? `${metrics.avgTravelTimeSec.toFixed(0)} s` : "",
+            delta: hasTravel ? metrics.avgTravelTimeSec - base.avgTravelTimeSec : null,
+            higherIsBetter: false,
+            decimals: 1,
+          },
+          {
+            label: "Stopped now",
+            before: String(base.stoppedCount),
+            after: String(metrics.stoppedCount),
+            delta: metrics.stoppedCount - base.stoppedCount,
+            higherIsBetter: false,
+            decimals: 0,
+          },
+          {
+            label: "Trips finished",
+            before: String(base.totalArrived),
+            after: String(metrics.totalArrived),
+            delta: metrics.totalArrived - base.totalArrived,
+            higherIsBetter: true,
+            decimals: 0,
+          },
+        ]
+      : null;
 
+  return (
+    <section aria-label="Before and after comparison" className="flex flex-col gap-3">
       {comparison?.editedMidRun && (
-        <p className="rounded-md border border-[var(--warning-border)] bg-[var(--warning-bg)] px-2 py-1 text-xs leading-snug text-[var(--warning-fg)]">
-          Edits or settings changed mid-run. Click Replay from 00:00 for an exact apples-to-apples
-          comparison on the same seed.
+        <p className="rounded-lg bg-[var(--warning-bg)] px-3 py-2 text-xs text-pretty text-[var(--warning-fg)]">
+          You changed something partway through. Replay from 00:00 for a fair comparison.
         </p>
       )}
 
-      {!ready || !metrics || !base ? (
-        <div className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-2">
-          <span className="text-xs text-muted-foreground">
-            Running unedited baseline twin on same seed...
+      {!rows ? (
+        <div role="status" className="flex flex-col gap-2">
+          <span className="text-sm text-muted-foreground">
+            Running the same traffic without your changes
           </span>
           <Skeleton className="h-4 w-3/4" />
           <Skeleton className="h-4 w-1/2" />
         </div>
       ) : (
         <>
-          <dl className="grid grid-cols-2 gap-1.5 text-xs">
-            <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
-              <dt className="text-xs text-muted-foreground">Avg speed</dt>
-              <dd className="flex flex-wrap items-baseline justify-between gap-1">
-                <span className="tabular-nums font-semibold">{curSpeedKph.toFixed(1)} km/h</span>
-                <DeltaIndicator
-                  delta={curSpeedKph - baseSpeedKph}
-                  unit=""
-                  higherIsBetter={true}
-                  decimals={1}
-                />
-              </dd>
-              <dd className="tabular-nums text-xs text-muted-foreground">
-                Before: {baseSpeedKph.toFixed(1)} km/h
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
-              <dt className="text-xs text-muted-foreground">Avg trip time</dt>
-              <dd className="flex flex-wrap items-baseline justify-between gap-1">
-                <span className="tabular-nums font-semibold">
-                  {hasTravel ? `${metrics.avgTravelTimeSec.toFixed(1)} s` : "--"}
-                </span>
-                {hasTravel && (
-                  <DeltaIndicator
-                    delta={metrics.avgTravelTimeSec - base.avgTravelTimeSec}
-                    unit="s"
-                    higherIsBetter={false}
-                    decimals={1}
-                  />
-                )}
-              </dd>
-              <dd className="tabular-nums text-xs text-muted-foreground">
-                Before: {hasTravel ? `${base.avgTravelTimeSec.toFixed(1)} s` : "warming up"}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
-              <dt className="text-xs text-muted-foreground">Stopped queue</dt>
-              <dd className="flex flex-wrap items-baseline justify-between gap-1">
-                <span className="tabular-nums font-semibold">{metrics.stoppedCount}</span>
-                <DeltaIndicator
-                  delta={metrics.stoppedCount - base.stoppedCount}
-                  unit=""
-                  higherIsBetter={false}
-                  decimals={0}
-                />
-              </dd>
-              <dd className="tabular-nums text-xs text-muted-foreground">
-                Before: {base.stoppedCount}
-              </dd>
-            </div>
-
-            <div className="flex flex-col gap-1 rounded-md border border-border bg-card p-2">
-              <dt className="text-xs text-muted-foreground">Trips arrived</dt>
-              <dd className="flex flex-wrap items-baseline justify-between gap-1">
-                <span className="tabular-nums font-semibold">{metrics.totalArrived}</span>
-                <DeltaIndicator
-                  delta={metrics.totalArrived - base.totalArrived}
-                  unit=""
-                  higherIsBetter={true}
-                  decimals={0}
-                />
-              </dd>
-              <dd className="tabular-nums text-xs text-muted-foreground">
-                Before: {base.totalArrived}
-                {metrics.totalAbandoned > 0 && ` · ${metrics.totalAbandoned} cut short by closures`}
+          <table className="w-full text-sm tabular-nums">
+            <thead className="text-xs text-muted-foreground">
+              <tr>
+                <th className="py-1 text-left font-normal">
+                  <span className="sr-only">Measure</span>
+                </th>
+                <th className="py-1 text-right font-normal">Before</th>
+                <th className="py-1 text-right font-normal">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.label} className="border-t border-border/60 align-top">
+                  <th className="py-1.5 text-left font-normal text-muted-foreground">{r.label}</th>
+                  <td className="py-1.5 pl-2 text-right">{r.before || "None yet"}</td>
+                  <td className="py-1.5 pl-2 text-right font-medium">
+                    {r.after || "None yet"}
+                    {r.delta !== null && (
+                      <span className="block">
+                        <DeltaIndicator
+                          delta={r.delta}
+                          unit=""
+                          higherIsBetter={r.higherIsBetter}
+                          decimals={r.decimals}
+                        />
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {metrics &&
+            base &&
+            (metrics.totalAbandoned > 0 || metrics.totalTowed + base.totalTowed > 0) && (
+              <p className="text-xs tabular-nums text-muted-foreground">
+                {metrics.totalAbandoned > 0 &&
+                  `${metrics.totalAbandoned} trips cut short by closures. `}
                 {metrics.totalTowed + base.totalTowed > 0 &&
-                  ` · Towed: ${metrics.totalTowed} (before: ${base.totalTowed})`}
-              </dd>
-            </div>
-          </dl>
-
+                  `Towed: ${metrics.totalTowed}, before ${base.totalTowed}.`}
+              </p>
+            )}
           {comparison && <SpeedTrendChart series={comparison.series} />}
         </>
       )}
 
-      <Button
-        variant="default"
-        onClick={onReplayFromStart}
-        className="min-h-11 w-full text-xs font-medium"
-      >
-        <TimerReset data-icon="inline-start" aria-hidden="true" />
-        Replay from 00:00 (exact A/B)
+      <Button onClick={onReplayFromStart} className="min-h-11 w-full">
+        <TimerReset aria-hidden="true" />
+        Replay from 00:00
       </Button>
     </section>
   );

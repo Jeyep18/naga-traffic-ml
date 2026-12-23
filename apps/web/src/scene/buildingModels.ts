@@ -6,7 +6,7 @@ import { MeshBuilder, type Rgb, rgb, seedFrom, type Vec3 } from "@/scene/meshBui
 import { loadTiled, patchShader } from "@/scene/sceneUniforms";
 
 /** Surface types understood by the facade material. */
-const SURFACE = {
+export const SURFACE = {
   plain: 0,
   homeWall: 1,
   shopWall: 2,
@@ -60,11 +60,11 @@ function pick(list: readonly string[], t: number, gain = 1): Rgb {
   return rgb(list[Math.min(list.length - 1, Math.floor(t * list.length))] ?? "#cccccc", gain);
 }
 
-function toWorld(p: Point2D, h: number): Vec3 {
+export function toWorld(p: Point2D, h: number): Vec3 {
   return [p[0], h, -p[1]];
 }
 
-function signedArea(ring: readonly Point2D[]): number {
+export function signedArea(ring: readonly Point2D[]): number {
   let sum = 0;
   ring.forEach((a, i) => {
     const b = ring[(i + 1) % ring.length] ?? a;
@@ -89,7 +89,7 @@ export function offsetRing(ring: readonly Point2D[], d: number): Point2D[] {
 }
 
 /** Unit direction of the longest wall, which roof seams and equipment line up with. */
-function mainAxis(ring: readonly Point2D[]): Point2D {
+export function mainAxis(ring: readonly Point2D[]): Point2D {
   let best: Point2D = [1, 0];
   let longest = 0;
   ring.forEach((a, i) => {
@@ -103,7 +103,12 @@ function mainAxis(ring: readonly Point2D[]): Point2D {
   return best;
 }
 
-function cap(mb: MeshBuilder, ring: readonly Point2D[], h: number, [ax, ay]: Point2D = [1, 0]) {
+export function cap(
+  mb: MeshBuilder,
+  ring: readonly Point2D[],
+  h: number,
+  [ax, ay]: Point2D = [1, 0],
+) {
   const local = (p: Point2D) => [p[0] * ax + p[1] * ay, p[1] * ax - p[0] * ay] as const;
   const contour = ring.map(([x, y]) => new THREE.Vector2(x, y));
   for (const [i = 0, j = 0, k = 0] of THREE.ShapeUtils.triangulateShape(contour, [])) {
@@ -116,7 +121,7 @@ function cap(mb: MeshBuilder, ring: readonly Point2D[], h: number, [ax, ay]: Poi
 }
 
 /** Vertical wall panel from a to b (outside on the right of a counter-clockwise ring). */
-function wall(mb: MeshBuilder, a: Point2D, b: Point2D, y0: number, y1: number) {
+export function wall(mb: MeshBuilder, a: Point2D, b: Point2D, y0: number, y1: number) {
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (len < 0.05) return;
   mb.quad(
@@ -191,7 +196,7 @@ function pitchedRoof(
 }
 
 /** Shallow curved roof for arenas: rings that shrink toward the middle while rising. */
-function vaultRoof(mb: MeshBuilder, ring: readonly Point2D[], h: number, rise: number) {
+export function vaultRoof(mb: MeshBuilder, ring: readonly Point2D[], h: number, rise: number) {
   const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;
   const cy = ring.reduce((s, p) => s + p[1], 0) / ring.length;
   const steps = 7;
@@ -273,7 +278,7 @@ function addRooftopEquipment(
 }
 
 /** Aligned rows of air conditioning units and raised skylights on very large roofs. */
-function addPlantRows(
+export function addPlantRows(
   mb: MeshBuilder,
   ring: readonly Point2D[],
   h: number,
@@ -314,7 +319,7 @@ function addPlantRows(
 }
 
 /** Sloped shop awning over a street wall. */
-function addAwning(
+export function addAwning(
   mb: MeshBuilder,
   a: Point2D,
   b: Point2D,
@@ -360,7 +365,13 @@ function wallSurface(kind: SceneryBuilding["kind"], onStreet: boolean): number {
   }
 }
 
-function addBuilding(mb: MeshBuilder, source: BuildingData, look: SceneryBuilding) {
+/** `body` is the shape seen from anywhere; `detail` holds small parts only drawn up close. */
+function addBuilding(
+  body: MeshBuilder | null,
+  detail: MeshBuilder | null,
+  source: BuildingData,
+  look: SceneryBuilding,
+) {
   const flip = signedArea(source.footprint) < 0;
   const n = source.footprint.length;
   const ring = flip ? [...source.footprint].reverse() : [...source.footprint];
@@ -394,65 +405,76 @@ function addBuilding(mb: MeshBuilder, source: BuildingData, look: SceneryBuildin
     // Every long mall wall faces its own car park.
     const onStreet =
       street.has(i) || (kind === "mall" && Math.hypot(b[0] - a[0], b[1] - a[1]) > 14);
-    mb.color = paint;
-    mb.tag = [wallSurface(kind, onStreet), seed, h / floors, onStreet ? 1 : 0];
-    wall(mb, a, b, 0, h + parapet);
+    if (body) {
+      body.color = paint;
+      body.tag = [wallSurface(kind, onStreet), seed, h / floors, onStreet ? 1 : 0];
+      wall(body, a, b, 0, h + parapet);
+    }
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const shopfront = kind === "shophouse" && onStreet && len > 3 && h > 3.6;
-    if (shopfront && awning > 0.5 && seedFrom(id, i + 40) < 0.62) {
-      addAwning(mb, a, b, len, seedFrom(id, i + 60), awning);
+    if (detail && shopfront && awning > 0.5 && seedFrom(id, i + 40) < 0.62) {
+      addAwning(detail, a, b, len, seedFrom(id, i + 60), awning);
     }
   });
 
   const roofPaint = pick(ROOF_PAINT, seedFrom(id, 9), 0.9 + 0.2 * seed);
   if (pitched) {
-    mb.color = paint;
-    pitchedRoof(mb, ring, h, seedFrom(id, 3), roofPaint, Math.min(0.55, overhang * 0.7));
+    if (!body) return;
+    body.color = paint;
+    pitchedRoof(body, ring, h, seedFrom(id, 3), roofPaint, Math.min(0.55, overhang * 0.7));
     return;
   }
   if (big) {
-    mb.color = rgb(kind === "arena" ? "#a9b4b8" : "#8f9695");
-    mb.tag = [SURFACE.metalRoof, seed, 0, 0];
-    vaultRoof(mb, ring, h, Math.min(9, Math.sqrt(area) * 0.09));
+    if (!body) return;
+    body.color = rgb(kind === "arena" ? "#a9b4b8" : "#8f9695");
+    body.tag = [SURFACE.metalRoof, seed, 0, 0];
+    vaultRoof(body, ring, h, Math.min(9, Math.sqrt(area) * 0.09));
     return;
   }
 
-  mb.color = kind === "shed" ? roofPaint : rgb("#a7a49c", 0.85 + 0.3 * seedFrom(id, 11));
   const huge = area > 5000;
-  if (huge) mb.color = rgb("#c6c7c2");
-  mb.tag = [
-    kind === "shed" ? SURFACE.metalRoof : huge ? SURFACE.membraneRoof : SURFACE.flatRoof,
-    seed,
-    0,
-    0,
-  ];
-  cap(mb, ring, h, mainAxis(ring));
+  if (body) {
+    body.color = kind === "shed" ? roofPaint : rgb("#a7a49c", 0.85 + 0.3 * seedFrom(id, 11));
+    if (huge) body.color = rgb("#c6c7c2");
+    body.tag = [
+      kind === "shed" ? SURFACE.metalRoof : huge ? SURFACE.membraneRoof : SURFACE.flatRoof,
+      seed,
+      0,
+      0,
+    ];
+    cap(body, ring, h, mainAxis(ring));
+  }
+  if (!detail) return;
   if (parapet > 0) {
     const inner = offsetRing(ring, -0.18);
     ring.forEach((a, i) => {
       const j = (i + 1) % n;
       const [b, c, d] = [ring[j], inner[j], inner[i]];
       if (!b || !c || !d) return;
-      mb.color = [paint[0] * 0.92, paint[1] * 0.92, paint[2] * 0.92];
-      mb.tag = [SURFACE.plain, seed, 0, 0];
+      detail.color = [paint[0] * 0.92, paint[1] * 0.92, paint[2] * 0.92];
+      detail.tag = [SURFACE.plain, seed, 0, 0];
       const top = h + parapet;
-      mb.quad(toWorld(a, top), toWorld(b, top), toWorld(c, top), toWorld(d, top));
-      mb.quad(toWorld(c, h), toWorld(d, h), toWorld(d, top), toWorld(c, top));
+      detail.quad(toWorld(a, top), toWorld(b, top), toWorld(c, top), toWorld(d, top));
+      detail.quad(toWorld(c, h), toWorld(d, h), toWorld(d, top), toWorld(c, top));
     });
   }
-  if (area > 45) addRooftopEquipment(mb, ring, area, h, id);
+  if (area > 45) addRooftopEquipment(detail, ring, area, h, id);
 }
 
-/** Merge the detailed buildings into one mesh. */
+export interface DrawnBuilding {
+  source: BuildingData;
+  look: SceneryBuilding;
+}
+
+/** Merge buildings into one mesh: their main shapes, or only the small parts seen up close. */
 export function buildDetailedBuildings(
-  sources: readonly BuildingData[],
-  looks: readonly SceneryBuilding[],
+  list: readonly DrawnBuilding[],
+  part: "body" | "detail",
 ): THREE.BufferGeometry {
-  const byId = new Map(sources.map((b) => [b.id, b]));
   const mb = new MeshBuilder();
-  for (const look of looks) {
-    const source = byId.get(look.id);
-    if (source && source.footprint.length >= 3) addBuilding(mb, source, look);
+  for (const { source, look } of list) {
+    if (source.footprint.length < 3) continue;
+    addBuilding(part === "body" ? mb : null, part === "detail" ? mb : null, source, look);
   }
   return mb.build("aWall", "aLook");
 }

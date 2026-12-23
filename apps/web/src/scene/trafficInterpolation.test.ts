@@ -411,7 +411,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     expect(redRearVerts).toBe(0);
     noEntryGeo.dispose();
 
-    // Yield sign triangle must point strictly DOWN (apex at y ≈ 2.55 - 0.62, flat top at y ≈ 2.55 + 0.31)
+    // Yield sign triangle must point strictly DOWN (apex at y ≈ 2.35 - 0.5, flat top at y ≈ 2.35 + 0.25)
     const yieldGeo = buildYieldSignGeometry();
     const yPos = yieldGeo.getAttribute("position") as THREE.BufferAttribute;
     const yCol = yieldGeo.getAttribute("color") as THREE.BufferAttribute;
@@ -427,10 +427,10 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
         if (y > maxTriY) maxTriY = y;
       }
     }
-    // Downward-pointing equilateral triangle centered at y = 2.55 has lower reach (~0.62) > upper reach (~0.31)
-    expect(2.55 - minTriY).toBeGreaterThan(maxTriY - 2.55 + 0.2);
-    expect(minTriY).toBeCloseTo(2.55 - 0.62, 2);
-    expect(maxTriY).toBeCloseTo(2.55 + 0.31, 2);
+    // Downward-pointing equilateral triangle centered at y = 2.35 has lower reach (~0.5) > upper reach (~0.25)
+    expect(2.35 - minTriY).toBeGreaterThan(maxTriY - 2.35 + 0.15);
+    expect(minTriY).toBeCloseTo(2.35 - 0.5, 2);
+    expect(maxTriY).toBeCloseTo(2.35 + 0.25, 2);
     yieldGeo.dispose();
   });
 

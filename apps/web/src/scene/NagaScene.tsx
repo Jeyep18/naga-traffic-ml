@@ -15,6 +15,7 @@ import {
   pickNearestEdge,
 } from "@/scene/geometryBuilders";
 import { createGroundMaterial } from "@/scene/groundMaterial";
+import { buildGroundGeometry } from "@/scene/river";
 import { RoadRulesLayer } from "@/scene/RoadRulesLayer";
 import {
   buildRoadSurface,
@@ -195,7 +196,6 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
   const quality = useAppStore((s) => s.quality);
   const cameraMode = useAppStore((s) => s.cameraMode);
   const cameraCommand = useAppStore((s) => s.cameraCommand);
-  const showContextRoads = useAppStore((s) => s.showContextRoads);
   const showSignalMarkers = useAppStore((s) => s.showSignalMarkers);
   const showRoadRules = useAppStore((s) => s.showRoadRules);
   const showBusCorridor = useAppStore((s) => s.showBusCorridor);
@@ -291,10 +291,11 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
   );
   const waterGeo = useMemo(() => buildMergedWaterGeometry(water.polygons), [water.polygons]);
   const buildingBuild = useMemo(() => {
-    const detailed = new Set(scenery?.buildings.map((b) => b.id));
-    const plain = buildings.buildings.filter((b) => !detailed.has(b.id));
-    const built = buildMergedBuildingsGeometry(plain, minBuildingArea);
-    return { ...built, renderedCount: built.renderedCount + detailed.size };
+    // Plain boxes are only the fallback for when the scenery file did not load.
+    if (scenery) {
+      return { geometry: null, renderedCount: new Set(scenery.buildings.map((b) => b.id)).size };
+    }
+    return buildMergedBuildingsGeometry(buildings.buildings, minBuildingArea);
   }, [buildings.buildings, scenery, minBuildingArea]);
 
   const selectedEdgeGeo = useMemo(() => {
@@ -333,7 +334,7 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
   useEffect(() => () => busCorridorGeo.dispose(), [busCorridorGeo]);
   useEffect(() => () => contextGeo.dispose(), [contextGeo]);
   useEffect(() => () => waterGeo.dispose(), [waterGeo]);
-  useEffect(() => () => buildingBuild.geometry.dispose(), [buildingBuild.geometry]);
+  useEffect(() => () => buildingBuild.geometry?.dispose(), [buildingBuild.geometry]);
   useEffect(() => () => selectedEdgeGeo?.dispose(), [selectedEdgeGeo]);
 
   // Apply camera bounds and initial framing
@@ -495,7 +496,9 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
     const isNew = congestionVersion !== lastCongestionVersion.current;
     lastCongestionVersion.current = congestionVersion;
     easeTrafficColors(traffic, edgeCongestion, isNew, roadsBuild.junctionEdges, delta);
-    updateViewUniforms(camera, clock.elapsedTime, delta, showCongestionOverlay);
+    // With reduced motion the water stands still; 0.5 also keeps hazard lights lit.
+    const shaderTime = prefersReducedMotion ? 0.5 : clock.elapsedTime;
+    updateViewUniforms(camera, shaderTime, delta, showCongestionOverlay);
 
     const controls = controlsRef.current;
     if (!controls) return;
@@ -572,10 +575,15 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
   });
 
   const [minX, minY, maxX, maxY] = network.bboxMeters;
-  const centerX = (minX + maxX) * 0.5;
-  const centerZ = -((minY + maxY) * 0.5);
-  const groundWidth = Math.max(4500, maxX - minX + 2600);
-  const groundDepth = Math.max(4500, maxY - minY + 2600);
+  const groundGeo = useMemo(
+    () =>
+      buildGroundGeometry(
+        [minX - 3600, minY - 3600, maxX + 3600, maxY + 3600],
+        scenery?.river ?? [],
+      ),
+    [minX, minY, maxX, maxY, scenery],
+  );
+  useEffect(() => () => groundGeo.dispose(), [groundGeo]);
 
   return (
     <>
@@ -583,7 +591,7 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
         theme={theme}
         quality={quality}
         controlsRef={controlsRef}
-        sceneryKey={buildingBuild.geometry}
+        sceneryKey={buildings}
       />
 
       <CameraControls
@@ -599,10 +607,9 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
 
       <FpsMonitor />
 
-      {/* Flat ground plane */}
+      {/* Ground, open where the river runs */}
       <mesh
-        position={[centerX, 0, centerZ]}
-        rotation={[-Math.PI / 2, 0, 0]}
+        geometry={groundGeo}
         material={groundMaterial}
         receiveShadow={quality === "normal"}
         onPointerDown={(e) => {
@@ -616,24 +623,22 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
           const picked = pickNearestEdge(network.edges, e.point.x, -e.point.z, 20);
           selectEdge(picked ? picked.id : null);
         }}
-      >
-        <planeGeometry args={[groundWidth, groundDepth]} />
-      </mesh>
+      ></mesh>
 
-      {/* Naga River landmark strip */}
-      <mesh geometry={waterGeo} raycast={NO_RAYCAST}>
-        <meshStandardMaterial color={palette.water} roughness={0.12} metalness={0} />
-      </mesh>
-
-      {/* Outer backdrop subdivision streets */}
-      {showContextRoads && (
-        <mesh
-          geometry={contextGeo}
-          material={backStreetMaterial}
-          receiveShadow={quality === "normal"}
-          raycast={NO_RAYCAST}
-        />
+      {/* Flat river, only when the scenery file with banks and bridges did not load */}
+      {!scenery && (
+        <mesh geometry={waterGeo} raycast={NO_RAYCAST}>
+          <meshStandardMaterial color={palette.water} roughness={0.12} metalness={0} />
+        </mesh>
       )}
+
+      {/* Back streets without simulated traffic */}
+      <mesh
+        geometry={contextGeo}
+        material={backStreetMaterial}
+        receiveShadow={quality === "normal"}
+        raycast={NO_RAYCAST}
+      />
 
       {/* Drivable simulation roads (single merged mesh with exact triangle-to-edge picking) */}
       <mesh
@@ -718,25 +723,28 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
       {showStationMarkers && (
         <StationMarkers
           stations={stations}
+          edges={network.edges}
           selectedStationId={selectedStationId}
           onSelectStation={selectStation}
         />
       )}
 
       {/* Extruded flat-shaded buildings (single merged BufferGeometry) */}
-      <mesh
-        geometry={buildingBuild.geometry}
-        castShadow={quality === "normal"}
-        receiveShadow={quality === "normal"}
-      >
-        <meshStandardMaterial
-          color={palette.buildings}
-          vertexColors
-          flatShading
-          roughness={0.88}
-          metalness={0.02}
-        />
-      </mesh>
+      {buildingBuild.geometry && (
+        <mesh
+          geometry={buildingBuild.geometry}
+          castShadow={quality === "normal"}
+          receiveShadow={quality === "normal"}
+        >
+          <meshStandardMaterial
+            color={palette.buildings}
+            vertexColors
+            flatShading
+            roughness={0.88}
+            metalness={0.02}
+          />
+        </mesh>
+      )}
 
       {/* Signalized intersection cantilever traffic lights (OSM vs estimated collar + 3-lens head) */}
       {showSignalMarkers && (

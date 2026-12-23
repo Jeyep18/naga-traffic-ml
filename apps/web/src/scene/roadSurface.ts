@@ -7,7 +7,6 @@ import { loadTiled, patchShader } from "@/scene/sceneUniforms";
 import { TRAFFIC_RAMP, TRAFFIC_TEXTURE_WIDTH, trafficRampGlsl } from "@/scene/trafficColors";
 
 export const ROAD_Y = 0.14;
-const JUNCTION_Y = 0.15;
 const CROSSWALK_M = 2.4;
 
 /** Shift a polyline sideways (positive = right of travel), mitring joints so strips have no gaps. */
@@ -75,9 +74,110 @@ export interface RoadSurface {
   junctionEdges: number[][];
 }
 
+interface Ribbon {
+  left: Point2D[];
+  right: Point2D[];
+  /** Distance along the road at each point. */
+  at: number[];
+  width: number;
+}
+
+const inTriangle = (x: number, y: number, a: Point2D, b: Point2D, c: Point2D): boolean => {
+  const s1 = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+  const s2 = (c[0] - b[0]) * (y - b[1]) - (c[1] - b[1]) * (x - b[0]);
+  const s3 = (a[0] - c[0]) * (y - c[1]) - (a[1] - c[1]) * (x - c[0]);
+  return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0);
+};
+
+function onRibbon(r: Ribbon, x: number, y: number): boolean {
+  for (let i = 0; i < r.at.length - 1; i++) {
+    const [a, b, c, d] = [r.left[i], r.right[i], r.right[i + 1], r.left[i + 1]];
+    if (!a || !b || !c || !d) continue;
+    if (inTriangle(x, y, a, b, c) || inTriangle(x, y, a, c, d)) return true;
+  }
+  return false;
+}
+
+const lerp2 = (a: Point2D, b: Point2D, t: number): Point2D => [
+  a[0] + (b[0] - a[0]) * t,
+  a[1] + (b[1] - a[1]) * t,
+];
+
+/** Left and right edge of the road at distance `s`. */
+function crossSection(r: Ribbon, s: number): [Point2D, Point2D] | null {
+  let i = 0;
+  while (i < r.at.length - 2 && s > (r.at[i + 1] ?? 0)) i++;
+  const [a, b, c, d] = [r.left[i], r.right[i], r.right[i + 1], r.left[i + 1]];
+  if (!a || !b || !c || !d) return null;
+  const s0 = r.at[i] ?? 0;
+  const t = Math.min(1, Math.max(0, (s - s0) / Math.max(1e-6, (r.at[i + 1] ?? 0) - s0)));
+  return [lerp2(a, d, t), lerp2(b, c, t)];
+}
+
+function inHull(hull: readonly Point2D[], x: number, y: number): boolean {
+  return hull.some((p, i) => {
+    const [a, q] = [hull[0], hull[i + 1]];
+    return i > 0 && a !== undefined && q !== undefined && inTriangle(x, y, a, p, q);
+  });
+}
+
+const SCAN_M = 0.5;
+
+/** Part of a road that lies on some other surface. */
+function overlapSpan(
+  r: Ribbon,
+  length: number,
+  covers: (x: number, y: number) => boolean,
+): { s0: number; s1: number } | null {
+  let s0 = Infinity;
+  let s1 = -Infinity;
+  for (let d = 0; d <= length; d += SCAN_M) {
+    const cross = crossSection(r, d);
+    if (!cross) continue;
+    for (let n = 0; n <= 6; n++) {
+      const [x, y] = lerp2(cross[0], cross[1], 0.02 + 0.16 * n);
+      if (!covers(x, y)) continue;
+      s0 = Math.min(s0, d - SCAN_M);
+      s1 = Math.max(s1, d + SCAN_M);
+    }
+  }
+  return s1 < s0 ? null : { s0, s1 };
+}
+
+/** Overlaps end for good once the road has been clear for this long. */
+const CLEAR_M = 6;
+
+/** How far from its start or end a road still overlaps the others at that junction. */
+function overlapReach(
+  r: Ribbon,
+  atEnd: boolean,
+  others: readonly Ribbon[],
+  hull: readonly Point2D[],
+): number {
+  const length = r.at[r.at.length - 1] ?? 0;
+  const samples = Math.max(3, Math.ceil(r.width / 0.8));
+  let reach = 0;
+  for (let d = 0; d <= length && d - reach <= CLEAR_M; d += SCAN_M) {
+    const cross = crossSection(r, atEnd ? length - d : d);
+    if (!cross) continue;
+    for (let k = 0; k <= samples; k++) {
+      // Stay just inside the edges, so roads that only touch do not count.
+      const [x, y] = lerp2(cross[0], cross[1], 0.02 + (0.96 * k) / samples);
+      if (inHull(hull, x, y) || others.some((o) => onRibbon(o, x, y))) {
+        reach = d + SCAN_M;
+        break;
+      }
+    }
+  }
+  return Math.min(reach, length);
+}
+
 /**
  * All simulated roads in one mesh. Markings are drawn by the material from distances stored on each
  * vertex, so paint never sits on a separate layer that can flicker against the asphalt.
+ *
+ * Where roads meet they share the same ground. Those stretches are drawn as plain junction asphalt
+ * with the junction's own color slot, so overlapping pieces look identical and cannot flicker.
  */
 export function buildRoadSurface(
   edges: readonly EdgeData[],
@@ -86,7 +186,7 @@ export function buildRoadSurface(
   const pos: number[] = [];
   /** across (m from the left edge), along (m), length (m), color slot */
   const roadA: number[] = [];
-  /** width (m), lanes, clear distance at start, clear distance at end */
+  /** width (m), lanes (0 on junctions), clear distance at start, clear distance at end */
   const roadB: number[] = [];
   /** class (0 residential, 1 tertiary, 2 main), one-way, crosswalk at start, end code */
   const roadC: number[] = [];
@@ -94,7 +194,10 @@ export function buildRoadSurface(
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const touching = new Map<string, number[]>();
+  // Two roads can join the same two junctions, so the length is part of the key.
+  const byEnds = new Map<string, number>();
   edges.forEach((e, i) => {
+    byEnds.set(`${e.fromNode}>${e.toNode}:${Math.round(e.lengthM)}`, i);
     for (const id of [e.fromNode, e.toNode]) {
       const list = touching.get(id);
       if (list) list.push(i);
@@ -102,86 +205,193 @@ export function buildRoadSurface(
     }
   });
 
-  /** Room for a crosswalk between the stop line and the roads being crossed. */
-  const hasCrosswalk = (e: EdgeData, atEnd: boolean): boolean => {
-    const id = atEnd ? e.toNode : e.fromNode;
-    if (nodeById.get(id)?.control !== "signal") return false;
-    const u = atEnd ? e.segUnits[e.segUnits.length - 1] : e.segUnits[0];
-    if (!u) return false;
-    let crossing = 0;
-    for (const i of touching.get(id) ?? []) {
-      const o = edges[i];
-      if (!o) continue;
-      const v = o.fromNode === id ? o.segUnits[0] : o.segUnits[o.segUnits.length - 1];
-      if (!v || Math.abs(u[0] * v[0] + u[1] * v[1]) > 0.8) continue;
-      crossing = Math.max(crossing, o.lanes * o.laneWidthM * (o.oneway ? 0.5 : 1));
-    }
-    return (atEnd ? e.stopLineOffsetM : e.startOffsetM) - crossing > CROSSWALK_M * 0.55;
-  };
-
-  edges.forEach((e, slot) => {
+  const ribbons = edges.map((e): Ribbon => {
     const width = e.lanes * e.laneWidthM;
     const left = e.oneway ? -width / 2 : 0;
-    const L = offsetPolyline(e.points, left);
-    const R = offsetPolyline(e.points, left + width);
-    const base = e.highway.split("_")[0];
-    const cls = base === "primary" || base === "secondary" ? 2 : base === "tertiary" ? 1 : 0;
-    const signal = nodeById.get(e.toNode)?.control === "signal";
-    const endCode = (signal ? 1 : 0) + (hasCrosswalk(e, true) ? 2 : 0);
-    const startCross = hasCrosswalk(e, false) ? 1 : 0;
-    let along = 0;
-    for (let i = 0; i < e.points.length - 1; i++) {
-      const [a, b, c, d] = [L[i], R[i], R[i + 1], L[i + 1]];
-      const len = e.segLengths[i] ?? 0;
-      if (!a || !b || !c || !d) continue;
-      const corner = (p: Point2D, across: number, s: number) => {
-        pos.push(p[0], ROAD_Y, -p[1]);
-        roadA.push(across, s, e.lengthM, slot);
-        roadB.push(width, e.lanes, e.startOffsetM, e.stopLineOffsetM);
-        roadC.push(cls, e.oneway ? 1 : 0, startCross, endCode);
-      };
-      corner(a, 0, along);
-      corner(b, width, along);
-      corner(c, width, along + len);
-      corner(a, 0, along);
-      corner(c, width, along + len);
-      corner(d, 0, along + len);
-      along += len;
-      triangleToEdgeId.push(e.id, e.id);
-    }
+    const at = [0];
+    for (const len of e.segLengths) at.push((at[at.length - 1] ?? 0) + len);
+    return {
+      left: offsetPolyline(e.points, left),
+      right: offsetPolyline(e.points, left + width),
+      at,
+      width,
+    };
   });
 
-  // Plain asphalt over each junction hides the lane paint of the roads that meet there.
+  /** Signal arms get a crosswalk between the stop line and the junction. */
+  const wantsCrosswalk = (e: EdgeData, atEnd: boolean): boolean =>
+    nodeById.get(atEnd ? e.toNode : e.fromNode)?.control === "signal" &&
+    (atEnd ? e.stopLineOffsetM : e.startOffsetM) > CROSSWALK_M + 1;
+
+  /** Length of plain junction asphalt at the start and end of each road. */
+  const cuts = edges.map(() => [0, 0] as [number, number]);
+  const slots = edges.map((_, i) => [i, i] as [number, number]);
   const junctionEdges: number[][] = [];
+  const hulls: { hull: Point2D[]; slot: number }[] = [];
   for (const n of nodes) {
-    const slots = touching.get(n.id) ?? [];
+    const here = touching.get(n.id) ?? [];
     const corners: Point2D[] = [];
     const arms = new Set<string>();
-    for (const i of slots) {
+    for (const i of here) {
       const e = edges[i];
       if (!e) continue;
       const out = e.fromNode === n.id;
       arms.add(out ? e.toNode : e.fromNode);
       const u = out ? e.segUnits[0] : e.segUnits[e.segUnits.length - 1];
       if (!u) continue;
-      const dist = out ? e.startOffsetM : -e.stopLineOffsetM;
-      // Leave the crosswalk and stop line visible.
-      const reach = dist * (hasCrosswalk(e, !out) ? 0.42 : 0.92);
+      const setback = out ? e.startOffsetM : e.stopLineOffsetM;
+      const reach =
+        (wantsCrosswalk(e, !out) ? Math.min(setback * 0.42, setback - 3) : setback * 0.92) *
+        (out ? 1 : -1);
       const w = e.lanes * e.laneWidthM;
       const l = e.oneway ? -w / 2 : 0;
       for (const side of [l, l + w]) {
         corners.push([n.x + u[0] * reach + u[1] * side, n.y + u[1] * reach - u[0] * side]);
       }
     }
-    if (arms.size < 3) continue;
-    const hull = convexHull(corners);
+    if (arms.size < 2) continue;
+    const hull = arms.size > 2 ? convexHull(corners) : [];
     const slot = edges.length + junctionEdges.length;
-    junctionEdges.push(slots);
+    junctionEdges.push(here);
+    if (hull.length > 0) hulls.push({ hull, slot });
+    for (const i of here) {
+      const e = edges[i];
+      const r = ribbons[i];
+      const cut = cuts[i];
+      const own = slots[i];
+      if (!e || !r || !cut || !own) continue;
+      const end = e.toNode === n.id ? 1 : 0;
+      const twin = byEnds.get(`${e.toNode}>${e.fromNode}:${Math.round(e.lengthM)}`);
+      const others = here.flatMap((k) => (k === i || k === twin ? [] : (ribbons[k] ?? [])));
+      const reach = overlapReach(r, end === 1, others, hull);
+      own[end] = slot;
+      cut[end] = Math.max(cut[end], reach);
+      // Both directions of a street change over at the same place.
+      const twinCut = twin === undefined ? undefined : cuts[twin];
+      if (twinCut) twinCut[1 - end] = Math.max(twinCut[1 - end] ?? 0, reach);
+    }
+  }
+
+  // Junctions so close that no plain road is left between them share one color slot.
+  const sameAs = new Map<number, number>();
+  const root = (slot: number): number => {
+    const next = sameAs.get(slot);
+    return next === undefined ? slot : root(next);
+  };
+  edges.forEach((e, i) => {
+    const [a, b] = slots[i] ?? [i, i];
+    const [c0, c1] = cuts[i] ?? [0, 0];
+    if (a === i || b === i || c0 + c1 < e.lengthM || root(a) === root(b)) return;
+    junctionEdges[root(a) - edges.length]?.push(...(junctionEdges[root(b) - edges.length] ?? []));
+    sameAs.set(root(b), root(a));
+  });
+
+  // Roads that cross without a junction in the map data.
+  const crossings = edges.map(() => [] as { s0: number; s1: number; slot: number }[]);
+  const crossingSlots = new Map<string, number>();
+  const boxes = ribbons.map((r) => {
+    const box = new THREE.Box2();
+    for (const [x, y] of [...r.left, ...r.right]) box.expandByPoint(new THREE.Vector2(x, y));
+    return box;
+  });
+  edges.forEach((e, i) => {
+    const r = ribbons[i];
+    const box = boxes[i];
+    if (!r || !box) return;
+    edges.forEach((o, k) => {
+      const other = ribbons[k];
+      if (k === i || !other || !boxes[k]?.intersectsBox(box)) return;
+      const ends = [o.fromNode, o.toNode];
+      if (ends.includes(e.fromNode) || ends.includes(e.toNode)) return;
+      const span = overlapSpan(r, e.lengthM, (x, y) => onRibbon(other, x, y));
+      if (!span) return;
+      const street = (x: EdgeData) => [x.fromNode, x.toNode].sort().join("|");
+      const key = [street(e), street(o)].sort().join("&");
+      let slot = crossingSlots.get(key);
+      if (slot === undefined) {
+        slot = edges.length + junctionEdges.length;
+        crossingSlots.set(key, slot);
+        junctionEdges.push([]);
+      }
+      junctionEdges[slot - edges.length]?.push(i);
+      crossings[i]?.push({ ...span, slot });
+    });
+    // The corner of a junction next door can reach over this road.
+    for (const { hull, slot } of hulls) {
+      const own = slots[i] ?? [i, i];
+      if (root(own[0]) === root(slot) || root(own[1]) === root(slot)) continue;
+      if (!hull.some(([x, y]) => box.containsPoint(new THREE.Vector2(x, y)))) continue;
+      const span = overlapSpan(r, e.lengthM, (x, y) => inHull(hull, x, y));
+      if (span) crossings[i]?.push({ ...span, slot: root(slot) });
+    }
+  });
+
+  edges.forEach((e, slot) => {
+    const r = ribbons[slot];
+    const own = slots[slot];
+    const over = crossings[slot] ?? [];
+    if (!r || !own) return;
+    let [cut0, cut1] = cuts[slot] ?? [0, 0];
+    if (cut0 + cut1 > e.lengthM) {
+      const share = e.lengthM / (cut0 + cut1);
+      cut0 *= share;
+      cut1 *= share;
+    }
+    const base = e.highway.split("_")[0];
+    const cls = base === "primary" || base === "secondary" ? 2 : base === "tertiary" ? 1 : 0;
+    // Paint only what still fits between the junction and the stop line.
+    const fits = (atEnd: boolean, cut: number) =>
+      wantsCrosswalk(e, atEnd) && (atEnd ? e.stopLineOffsetM : e.startOffsetM) - 0.6 - cut >= 1.5;
+    const signal = nodeById.get(e.toNode)?.control === "signal" && cut1 <= e.stopLineOffsetM + 0.05;
+    const endCode = (signal ? 1 : 0) + (fits(true, cut1) ? 2 : 0);
+    const startCross = fits(false, cut0) ? 1 : 0;
+
+    const quad = (s0: number, s1: number, lanes: number, color: number) => {
+      const from = crossSection(r, s0 + 1e-5);
+      const to = crossSection(r, s1 - 1e-5);
+      if (!from || !to) return;
+      const corner = (p: Point2D, across: number, s: number) => {
+        pos.push(p[0], ROAD_Y, -p[1]);
+        roadA.push(across, s, e.lengthM, color);
+        roadB.push(
+          r.width,
+          lanes,
+          Math.max(e.startOffsetM, cut0),
+          Math.max(e.stopLineOffsetM, cut1),
+        );
+        roadC.push(cls, e.oneway ? 1 : 0, startCross, endCode);
+      };
+      corner(from[0], 0, s0);
+      corner(from[1], r.width, s0);
+      corner(to[1], r.width, s1);
+      corner(from[0], 0, s0);
+      corner(to[1], r.width, s1);
+      corner(to[0], 0, s1);
+      triangleToEdgeId.push(e.id, e.id);
+    };
+    const total = r.at[r.at.length - 1] ?? 0;
+    const stops = [...r.at, cut0, total - cut1, ...over.flatMap((o) => [o.s0, o.s1])]
+      .filter((s) => s >= 0 && s <= total)
+      .sort((a, b) => a - b);
+    for (let i = 0; i < stops.length - 1; i++) {
+      const [s0, s1] = [stops[i] ?? 0, stops[i + 1] ?? 0];
+      if (s1 - s0 < 1e-3) continue;
+      const mid = (s0 + s1) / 2;
+      const crossed = over.find((o) => mid > o.s0 && mid < o.s1);
+      if (mid < cut0) quad(s0, s1, 0, root(own[0]));
+      else if (mid > total - cut1) quad(s0, s1, 0, root(own[1]));
+      else if (crossed) quad(s0, s1, 0, crossed.slot);
+      else quad(s0, s1, e.lanes, slot);
+    }
+  });
+
+  // Fills the corners between the roads.
+  for (const { hull, slot } of hulls) {
     for (let i = 1; i < hull.length - 1; i++) {
       for (const p of [hull[0], hull[i], hull[i + 1]]) {
         if (!p) continue;
-        pos.push(p[0], JUNCTION_Y, -p[1]);
-        roadA.push(5, 0, 0, slot);
+        pos.push(p[0], ROAD_Y, -p[1]);
+        roadA.push(5, 0, 0, root(slot));
         roadB.push(10, 0, 0, 0);
         roadC.push(0, 0, 0, 0);
       }

@@ -37,7 +37,7 @@ export interface LandmarkPreset {
 export const DEFAULT_LANDMARK: LandmarkPreset = {
   id: "corridor",
   label: "Panganiban Core",
-  description: "Default 7:30 AM rush framing over Plaza Quezon, SM City Naga, and Panganiban Drive",
+  description: "Panganiban Drive from Plaza Quezon to SM City Naga",
   targetXY: [280, -80],
   cameraXYZ: [160, 740, 720],
 };
@@ -190,12 +190,10 @@ interface AppState {
   suggestLowQuality: boolean;
   lowQualityPromptDismissed: boolean;
   inspectorOpen: boolean;
-  showContextRoads: boolean;
   showSignalMarkers: boolean;
   showRoadRules: boolean;
   showBusCorridor: boolean;
   showCongestionOverlay: boolean;
-  showControlHints: boolean;
   selectedEdgeId: string | null;
   selectedNodeId: string | null;
   selectedSignalState: SignalRuntimeState | null;
@@ -233,21 +231,17 @@ interface AppState {
   tourStep: number | null;
 
   setTheme: (theme: ThemeMode) => void;
-  toggleTheme: () => void;
   setQuality: (quality: QualityMode) => void;
-  toggleQuality: () => void;
   setCameraMode: (mode: Exclude<CameraMode, "follow">, instant?: boolean) => void;
   setFps: (fps: number) => void;
   triggerLowQualitySuggestion: () => void;
   dismissLowQualityPrompt: () => void;
   setInspectorOpen: (open: boolean) => void;
   toggleInspector: () => void;
-  setShowContextRoads: (show: boolean) => void;
   setShowSignalMarkers: (show: boolean) => void;
   setShowRoadRules: (show: boolean) => void;
   setShowBusCorridor: (show: boolean) => void;
   setShowCongestionOverlay: (show: boolean) => void;
-  setShowControlHints: (show: boolean) => void;
   selectEdge: (edgeId: string | null) => void;
   selectNode: (nodeId: string | null) => void;
   setSelectedSignalState: (state: SignalRuntimeState | null) => void;
@@ -261,7 +255,6 @@ interface AppState {
   setSimRunning: (running: boolean) => void;
   toggleSimRunning: () => void;
   setSimSpeed: (speed: SimSpeed) => void;
-  cycleSimSpeed: () => void;
   setSpawnRatePerMin: (rate: number) => void;
   setTimeOfDay: (timeOfDay: TimeOfDayId) => void;
   setEnableCurbParking: (enabled: boolean) => void;
@@ -317,12 +310,6 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-function detectInitialTheme(): ThemeMode {
-  const saved = readStorage("naga-theme");
-  if (saved === "light" || saved === "dark") return saved;
-  return "light";
-}
-
 function detectInitialQuality(): QualityMode {
   const saved = readStorage("naga-quality");
   if (saved === "normal" || saved === "low") return saved;
@@ -360,19 +347,17 @@ function commitSandboxEdits(s: AppState, nextEdits: ScenarioEdit[]): Partial<App
 }
 
 export const useAppStore = create<AppState>((set) => ({
-  theme: detectInitialTheme(),
+  theme: "light",
   quality: initialQuality,
   cameraMode: "overview",
   fps: 0,
   suggestLowQuality: false,
   lowQualityPromptDismissed: false,
   inspectorOpen: detectInitialInspectorOpen(),
-  showContextRoads: true,
   showSignalMarkers: true,
   showRoadRules: true,
   showBusCorridor: false,
   showCongestionOverlay: true,
-  showControlHints: detectInitialInspectorOpen(),
   selectedEdgeId: null,
   selectedNodeId: null,
   selectedSignalState: null,
@@ -407,16 +392,7 @@ export const useAppStore = create<AppState>((set) => ({
   baselineComparison: null,
   tourStep: detectInitialTourStep(),
 
-  setTheme: (theme) => {
-    writeStorage("naga-theme", theme);
-    set({ theme });
-  },
-  toggleTheme: () =>
-    set((s) => {
-      const next: ThemeMode = s.theme === "light" ? "dark" : "light";
-      writeStorage("naga-theme", next);
-      return { theme: next };
-    }),
+  setTheme: (theme) => set({ theme }),
   setQuality: (quality) => {
     writeStorage("naga-quality", quality);
     set({
@@ -425,16 +401,6 @@ export const useAppStore = create<AppState>((set) => ({
       suggestLowQuality: false,
     });
   },
-  toggleQuality: () =>
-    set((s) => {
-      const next: QualityMode = s.quality === "normal" ? "low" : "normal";
-      writeStorage("naga-quality", next);
-      return {
-        quality: next,
-        maxVehicles: next === "low" ? 300 : 1000,
-        suggestLowQuality: false,
-      };
-    }),
   setCameraMode: (mode, instant = false) =>
     set((s) => ({
       cameraMode: mode,
@@ -458,12 +424,10 @@ export const useAppStore = create<AppState>((set) => ({
   dismissLowQualityPrompt: () => set({ suggestLowQuality: false, lowQualityPromptDismissed: true }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
   toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
-  setShowContextRoads: (show) => set({ showContextRoads: show }),
   setShowSignalMarkers: (show) => set({ showSignalMarkers: show }),
   setShowRoadRules: (show) => set({ showRoadRules: show }),
   setShowBusCorridor: (show) => set({ showBusCorridor: show }),
   setShowCongestionOverlay: (show) => set({ showCongestionOverlay: show }),
-  setShowControlHints: (show) => set({ showControlHints: show }),
   selectEdge: (edgeId) =>
     set((s) => ({
       selectedEdgeId: edgeId,
@@ -535,16 +499,11 @@ export const useAppStore = create<AppState>((set) => ({
   setSimRunning: (running) => set({ simRunning: running }),
   toggleSimRunning: () => set((s) => ({ simRunning: !s.simRunning })),
   setSimSpeed: (speed) => set({ simSpeed: speed }),
-  cycleSimSpeed: () =>
-    set((s) => {
-      const idx = SIM_SPEEDS.indexOf(s.simSpeed);
-      const next = SIM_SPEEDS[(idx + 1) % SIM_SPEEDS.length] ?? 1;
-      return { simSpeed: next };
-    }),
   setSpawnRatePerMin: (rate) => set({ spawnRatePerMin: Math.max(0, Math.min(3000, rate)) }),
   setTimeOfDay: (timeOfDay) =>
     set((s) => ({
       timeOfDay,
+      theme: timeOfDay === "late_night" ? "dark" : "light",
       spawnRatePerMin:
         s.spawnRatePerMin >= 600
           ? s.spawnRatePerMin

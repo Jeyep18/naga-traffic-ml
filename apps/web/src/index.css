@@ -3,7 +3,7 @@
 :root {
   --background: #f4f2ec;
   --foreground: #1a1d23;
-  --card: rgba(252, 251, 248, 0.94);
+  --card: #fcfbf8;
   --card-foreground: #1a1d23;
   --popover: #fcfbf8;
   --popover-foreground: #1a1d23;
@@ -22,6 +22,13 @@
   --ring: #1d4ed8;
   --radius: 0.625rem;
 
+  --elevation-raised:
+    0 0 0 1px rgb(26 29 35 / 0.07), 0 1px 3px rgb(26 29 35 / 0.1),
+    0 6px 16px -6px rgb(26 29 35 / 0.18);
+  --elevation-overlay:
+    0 0 0 1px rgb(26 29 35 / 0.08), 0 4px 10px rgb(26 29 35 / 0.1),
+    0 16px 36px -10px rgb(26 29 35 / 0.28);
+
   --warning-bg: #fef3c7;
   --warning-fg: #78350f;
   --warning-border: #f59e0b;
@@ -32,8 +39,10 @@
 
 [data-theme="dark"] {
   --background: #12161d;
+  --elevation-raised: 0 0 0 1px rgb(241 244 248 / 0.1), 0 6px 16px -6px rgb(6 8 12 / 0.6);
+  --elevation-overlay: 0 0 0 1px rgb(241 244 248 / 0.12), 0 16px 36px -10px rgb(6 8 12 / 0.7);
   --foreground: #f1f4f8;
-  --card: rgba(22, 27, 36, 0.94);
+  --card: #161b24;
   --card-foreground: #f1f4f8;
   --popover: #161b24;
   --popover-foreground: #f1f4f8;
@@ -82,6 +91,8 @@
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
+  --shadow-raised: var(--elevation-raised);
+  --shadow-overlay: var(--elevation-overlay);
 }
 
 html,
@@ -112,13 +123,41 @@ body,
   touch-action: none;
 }
 
-.inspector-scroll::-webkit-scrollbar {
-  width: 6px;
+.panel-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
+  overscroll-behavior: contain;
 }
 
-.inspector-scroll::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--foreground) 20%, transparent);
-  border-radius: 9999px;
+/* Menus grow from their button; panels settle in from below. */
+.popover-motion {
+  transform-origin: var(--radix-popover-content-transform-origin);
+}
+
+.popover-motion[data-state="open"] {
+  animation: pop-in 170ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.popover-motion[data-state="closed"] {
+  animation: pop-in 110ms cubic-bezier(0.23, 1, 0.32, 1) reverse;
+}
+
+.panel-motion {
+  animation: panel-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
 }
 
 .safe-hud-padding {

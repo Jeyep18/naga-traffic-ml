@@ -213,8 +213,18 @@ export const SceneryFileSchema = z.object({
   /** Citywide footprints cut back to the curb, by building id. Empty = nothing left to draw. */
   trims: z.record(z.string(), z.array(z.array(Point2DSchema).min(3))),
   buildings: z.array(SceneryBuildingSchema),
-  trees: z.array(
-    z.object({ x: z.number(), y: z.number(), size: z.number(), source: ProvenanceSchema }),
+  /** x, y and relative size. Positions are estimated. */
+  trees: z.array(z.tuple([z.number(), z.number(), z.number()])),
+  /** Opening in the ground for the river, its sloping banks, and the water surface. */
+  river: z.array(PolygonShapeSchema),
+  banks: z.array(PolygonShapeSchema),
+  waterline: z.array(PolygonShapeSchema),
+  bridges: z.array(
+    z.object({
+      name: z.string().nullable(),
+      line: z.array(Point2DSchema).min(2),
+      halfM: z.number().positive(),
+    }),
   ),
   poles: z.array(
     z.object({
@@ -236,8 +246,13 @@ export type NodeData = z.infer<typeof NodeDataSchema>;
 export type EdgeData = z.infer<typeof EdgeDataSchema>;
 export type ContextRoad = z.infer<typeof ContextRoadSchema>;
 export type NetworkFile = z.infer<typeof NetworkFileSchema>;
-export type BuildingData = z.infer<typeof BuildingDataSchema>;
-export type BuildingsFile = z.infer<typeof BuildingsFileSchema>;
+export type BuildingData = z.infer<typeof BuildingDataSchema> & {
+  /** Mapped outline, kept when `footprint` was cut back to the curb. */
+  osmFootprint?: Point2D[];
+};
+export type BuildingsFile = Omit<z.infer<typeof BuildingsFileSchema>, "buildings"> & {
+  buildings: BuildingData[];
+};
 export type WaterPolygon = z.infer<typeof WaterPolygonSchema>;
 export type WaterFile = z.infer<typeof WaterFileSchema>;
 
@@ -254,7 +269,7 @@ function applyTrims(file: BuildingsFile, scenery: SceneryFile | null): Buildings
   if (!scenery) return file;
   const buildings = file.buildings.flatMap((b) => {
     const parts = scenery.trims[b.id];
-    return parts ? parts.map((footprint) => ({ ...b, footprint })) : [b];
+    return parts ? parts.map((footprint) => ({ ...b, footprint, osmFootprint: b.footprint })) : [b];
   });
   return { ...file, buildings };
 }
