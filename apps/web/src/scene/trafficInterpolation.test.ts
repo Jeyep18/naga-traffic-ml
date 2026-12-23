@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  PEDESTRIAN_BUFFER_STRIDE,
   resolveNagaStations,
   TrafficSimulation,
   VEHICLE_PROFILES,
@@ -63,6 +64,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
   it("rejects stale worker runId frames and mismatched follow arrivals (Medium #5)", () => {
     const frameState: LiveSimFrameRef = {
       interpolator: new TrafficSnapshotInterpolator(),
+      people: new TrafficSnapshotInterpolator(PEDESTRIAN_BUFFER_STRIDE),
       signalLightByNodeId: new Map(),
       disabledSignalNodeIds: new Set(),
       signalVersion: 0,
@@ -84,6 +86,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       tick: 500,
       simTimeSec: 50,
       vehicles: makeBuf([[20, 5, 5, 1, 0, 4, 0, 0]]),
+      people: new Float32Array(),
       count: 1,
       signals: [],
       followedVehicleId: 20,
@@ -101,6 +104,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       tick: 10,
       simTimeSec: 1,
       vehicles: makeBuf([[20, 15, 25, 1, 0, 6, 0, 0]]),
+      people: new Float32Array(),
       count: 1,
       signals: [],
       followedVehicleId: 10,
@@ -230,6 +234,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       parkedObstacleCount: 40,
       loadingCount: 12,
       filteringCount: 8,
+      pedestrians: null,
     });
     store.setQuality("low");
     expect(useAppStore.getState().maxVehicles).toBe(300);
@@ -353,7 +358,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     expect(useAppStore.getState().timeOfDay).toBe("late_night");
     expect(useAppStore.getState().spawnRatePerMin).toBe(25);
     store.setTimeOfDay("morning_rush");
-    expect(useAppStore.getState().spawnRatePerMin).toBe(70);
+    expect(useAppStore.getState().spawnRatePerMin).toBe(60);
 
     store.setEnableCurbParking(false);
     expect(useAppStore.getState().enableCurbParking).toBe(false);
@@ -370,14 +375,19 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     expect(arrowsGeo.getAttribute("position").count).toBeGreaterThan(300);
     arrowsGeo.dispose();
 
-    // Short one-way streets (e.g. 6-11 m links) must still receive painted directional arrows (Codex Low #2)
+    // Links too short for a whole arrow get none: it would be painted inside the junction
     const shortOneWay = parsed.edges.filter((e) => e.oneway && e.lengthM < 12);
     expect(shortOneWay.length).toBeGreaterThan(0);
     const shortArrowGeo = buildOneWayArrowsGeometry(shortOneWay);
-    expect(shortArrowGeo.getAttribute("position").count).toBeGreaterThanOrEqual(
-      shortOneWay.length * 3,
-    );
+    expect(shortArrowGeo.getAttribute("position").count).toBe(0);
     shortArrowGeo.dispose();
+    // Ordinary short blocks still show their direction
+    const blocks = parsed.edges.filter((e) => e.oneway && e.lengthM >= 25);
+    for (const block of blocks) {
+      const geo = buildOneWayArrowsGeometry([block]);
+      expect(geo.getAttribute("position").count).toBeGreaterThan(0);
+      geo.dispose();
+    }
 
     const busGeo = buildBusCorridorOverlayGeometry(parsed.edges);
     expect(busGeo.getAttribute("position").count).toBeGreaterThan(500);
@@ -476,6 +486,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
     // Worker comparison + runtime edit state dispatch updates store and disabledSignalNodeIds
     const frameState: LiveSimFrameRef = {
       interpolator: new TrafficSnapshotInterpolator(),
+      people: new TrafficSnapshotInterpolator(PEDESTRIAN_BUFFER_STRIDE),
       signalLightByNodeId: new Map(),
       disabledSignalNodeIds: new Set(),
       signalVersion: 0,
@@ -506,6 +517,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
         parkedObstacleCount: 42,
         loadingCount: 4,
         filteringCount: 3,
+        pedestrians: null,
       },
       closedEdgeIds: [edgeId],
       disabledSignalNodeIds: ["n1"],

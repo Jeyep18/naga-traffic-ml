@@ -7,7 +7,8 @@ import { loadTiled, patchShader } from "@/scene/sceneUniforms";
 import { TRAFFIC_RAMP, TRAFFIC_TEXTURE_WIDTH, trafficRampGlsl } from "@/scene/trafficColors";
 
 export const ROAD_Y = 0.14;
-const CROSSWALK_M = 2.4;
+/** Lane paint stops this far (m) before a traffic light, where the crosswalk and stop line go. */
+const SIGNAL_CLEAR_M = 4.6;
 
 /** Shift a polyline sideways (positive = right of travel), mitring joints so strips have no gaps. */
 export function offsetPolyline(points: readonly Point2D[], right: number): Point2D[] {
@@ -188,7 +189,7 @@ export function buildRoadSurface(
   const roadA: number[] = [];
   /** width (m), lanes (0 on junctions), clear distance at start, clear distance at end */
   const roadB: number[] = [];
-  /** class (0 residential, 1 tertiary, 2 main), one-way, crosswalk at start, end code */
+  /** class (0 residential, 1 tertiary, 2 main), one-way */
   const roadC: number[] = [];
   const triangleToEdgeId: string[] = [];
 
@@ -218,11 +219,6 @@ export function buildRoadSurface(
     };
   });
 
-  /** Signal arms get a crosswalk between the stop line and the junction. */
-  const wantsCrosswalk = (e: EdgeData, atEnd: boolean): boolean =>
-    nodeById.get(atEnd ? e.toNode : e.fromNode)?.control === "signal" &&
-    (atEnd ? e.stopLineOffsetM : e.startOffsetM) > CROSSWALK_M + 1;
-
   /** Length of plain junction asphalt at the start and end of each road. */
   const cuts = edges.map(() => [0, 0] as [number, number]);
   const slots = edges.map((_, i) => [i, i] as [number, number]);
@@ -240,9 +236,7 @@ export function buildRoadSurface(
       const u = out ? e.segUnits[0] : e.segUnits[e.segUnits.length - 1];
       if (!u) continue;
       const setback = out ? e.startOffsetM : e.stopLineOffsetM;
-      const reach =
-        (wantsCrosswalk(e, !out) ? Math.min(setback * 0.42, setback - 3) : setback * 0.92) *
-        (out ? 1 : -1);
+      const reach = setback * 0.92 * (out ? 1 : -1);
       const w = e.lanes * e.laneWidthM;
       const l = e.oneway ? -w / 2 : 0;
       for (const side of [l, l + w]) {
@@ -339,12 +333,8 @@ export function buildRoadSurface(
     }
     const base = e.highway.split("_")[0];
     const cls = base === "primary" || base === "secondary" ? 2 : base === "tertiary" ? 1 : 0;
-    // Paint only what still fits between the junction and the stop line.
-    const fits = (atEnd: boolean, cut: number) =>
-      wantsCrosswalk(e, atEnd) && (atEnd ? e.stopLineOffsetM : e.startOffsetM) - 0.6 - cut >= 1.5;
-    const signal = nodeById.get(e.toNode)?.control === "signal" && cut1 <= e.stopLineOffsetM + 0.05;
-    const endCode = (signal ? 1 : 0) + (fits(true, cut1) ? 2 : 0);
-    const startCross = fits(false, cut0) ? 1 : 0;
+    const signalClear = (node: string): number =>
+      nodeById.get(node)?.control === "signal" ? SIGNAL_CLEAR_M : 0;
 
     const quad = (s0: number, s1: number, lanes: number, color: number) => {
       const from = crossSection(r, s0 + 1e-5);
@@ -356,10 +346,10 @@ export function buildRoadSurface(
         roadB.push(
           r.width,
           lanes,
-          Math.max(e.startOffsetM, cut0),
-          Math.max(e.stopLineOffsetM, cut1),
+          Math.max(e.startOffsetM + signalClear(e.fromNode), cut0),
+          Math.max(e.stopLineOffsetM + signalClear(e.toNode), cut1),
         );
-        roadC.push(cls, e.oneway ? 1 : 0, startCross, endCode);
+        roadC.push(cls, e.oneway ? 1 : 0);
       };
       corner(from[0], 0, s0);
       corner(from[1], r.width, s0);
@@ -370,6 +360,7 @@ export function buildRoadSurface(
       triangleToEdgeId.push(e.id, e.id);
     };
     const total = r.at[r.at.length - 1] ?? 0;
+    const openLanes = total - cut0 - cut1 < 6 ? 0 : e.lanes;
     const stops = [...r.at, cut0, total - cut1, ...over.flatMap((o) => [o.s0, o.s1])]
       .filter((s) => s >= 0 && s <= total)
       .sort((a, b) => a - b);
@@ -381,7 +372,7 @@ export function buildRoadSurface(
       if (mid < cut0) quad(s0, s1, 0, root(own[0]));
       else if (mid > total - cut1) quad(s0, s1, 0, root(own[1]));
       else if (crossed) quad(s0, s1, 0, crossed.slot);
-      else quad(s0, s1, e.lanes, slot);
+      else quad(s0, s1, openLanes, slot);
     }
   });
 
@@ -393,7 +384,7 @@ export function buildRoadSurface(
         pos.push(p[0], ROAD_Y, -p[1]);
         roadA.push(5, 0, 0, root(slot));
         roadB.push(10, 0, 0, 0);
-        roadC.push(0, 0, 0, 0);
+        roadC.push(0, 0);
       }
       triangleToEdgeId.push("");
     }
@@ -406,7 +397,7 @@ export function buildRoadSurface(
   geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute("aRoadA", new THREE.Float32BufferAttribute(roadA, 4));
   geometry.setAttribute("aRoadB", new THREE.Float32BufferAttribute(roadB, 4));
-  geometry.setAttribute("aRoadC", new THREE.Float32BufferAttribute(roadC, 4));
+  geometry.setAttribute("aRoadC", new THREE.Float32BufferAttribute(roadC, 2));
   geometry.computeBoundingSphere();
   return { geometry, triangleToEdgeId, junctionEdges };
 }
@@ -468,14 +459,14 @@ export function createRoadMaterial(traffic: THREE.DataTexture): THREE.MeshStanda
       shader,
       { ...asphaltUniforms(), uTraffic: { value: traffic } },
       {
-        head: `attribute vec4 aRoadA; attribute vec4 aRoadB; attribute vec4 aRoadC;
-varying vec3 vWp; varying vec4 vA; flat varying vec4 vB; flat varying vec4 vC;`,
+        head: `attribute vec4 aRoadA; attribute vec4 aRoadB; attribute vec2 aRoadC;
+varying vec3 vWp; varying vec4 vA; flat varying vec4 vB; flat varying vec2 vC;`,
         body: `vWp = (modelMatrix * vec4(transformed, 1.0)).xyz; vA = aRoadA; vB = aRoadB; vC = aRoadC;`,
       },
       {
         head: `${ASPHALT_GLSL}
 uniform highp sampler2D uTraffic;
-varying vec4 vA; flat varying vec4 vB; flat varying vec4 vC;
+varying vec4 vA; flat varying vec4 vB; flat varying vec2 vC;
 ${trafficRampGlsl()}
 vec3 roadTint; float roadTintAmount;`,
         chunks: {
@@ -492,7 +483,8 @@ vec3 roadTint; float roadTintAmount;`,
     col = mix(col, vec3(0.30, 0.27, 0.23), 0.35 * smoothstep(width - 0.7, width, across));
 
     float paint = 0.0, yellow = 0.0;
-    float open = span(along, vB.z + 0.4, len - vB.w - 0.4);
+    // Scraps of a line between two close junctions are left out.
+    float open = span(along, vB.z + 0.4, len - vB.w - 0.4) * step(6.0, len - vB.z - vB.w);
     // Dashes are measured from the middle so both directions line up.
     float mid = abs(along - len * 0.5);
     float dash = span(mod(mid + 1.5, 7.5), 0.0, 3.0);
@@ -506,13 +498,6 @@ vec3 roadTint; float roadTintAmount;`,
         paint = max(paint, stripe(across - nearest * laneW, 0.065) * dash * open);
     }
     if (vC.x > 1.5) paint = max(paint, stripe(across - width + 0.22, 0.06) * open);
-
-    float toEnd = len - along;
-    float endCross = step(1.5, vC.w), signal = mod(vC.w, 2.0);
-    paint = max(paint, signal * span(toEnd, vB.w - 0.05, vB.w + 0.4) * span(across, 0.15, width - 0.15));
-    float bars = span(mod(across, 0.95), 0.2, 0.72);
-    paint = max(paint, endCross * bars * span(toEnd, vB.w - 3.0, vB.w - 0.6));
-    paint = max(paint, vC.z * bars * span(along, vB.z - 3.0, vB.z - 0.6));
 
     float wear = 0.6 + 0.4 * smoothstep(0.25, 0.6, fbm(vWp.xz * 1.7));
     col = mix(col, vec3(0.74, 0.73, 0.70), paint * wear);

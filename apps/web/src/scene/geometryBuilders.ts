@@ -362,9 +362,11 @@ export function buildOneWayArrowsGeometry(
     const usableStart = Math.max(edge.startOffsetM + 3.5, 4.5);
     const usableEnd = edge.lengthM - Math.max(edge.stopLineOffsetM + 4.5, 5.5);
     const span = usableEnd - usableStart;
+    // No room between the junctions and crosswalks for a whole arrow
+    if (span < 4.2) continue;
     const sampleDistances: number[] = [];
     if (span < 12) {
-      sampleDistances.push(edge.lengthM * 0.5);
+      sampleDistances.push((usableStart + usableEnd) / 2);
     } else {
       const count = Math.max(1, Math.min(8, Math.floor(span / 34) + 1));
       for (let k = 0; k < count; k++) {

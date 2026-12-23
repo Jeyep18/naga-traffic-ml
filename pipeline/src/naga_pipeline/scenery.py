@@ -11,7 +11,6 @@ import itertools
 import json
 import math
 import random
-import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,7 +23,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from naga_pipeline.builder import DistrictConfig
-from naga_pipeline.extractor import extract_osm_features
+from naga_pipeline.extractor import extract_osm_features, parse_width
 from naga_pipeline.projection import LocalProjector
 from naga_pipeline.schemas import Point2D
 
@@ -151,11 +150,6 @@ def trim_to_road(poly: Polygon, road: BaseGeometry) -> list[Polygon] | None:
     )
     parts = [Polygon(p.exterior).simplify(0.12) for p in polygons_of(left, 4.0)]
     return [shapely.geometry.polygon.orient(p) for p in parts]
-
-
-def parse_width(tags: dict[str, str]) -> float:
-    m = re.search(r"\d+(?:\.\d+)?", tags.get("width", ""))
-    return min(30.0, float(m.group(0))) if m else 0.0
 
 
 def road_half_width(edge: dict[str, Any], osm_width: float) -> float:

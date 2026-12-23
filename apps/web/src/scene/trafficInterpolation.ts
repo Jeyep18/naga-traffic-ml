@@ -24,8 +24,11 @@ export class TrafficSnapshotInterpolator {
   private stepIntervalMs = 100;
   private count = 0;
 
+  /** Each row starts with id, x, y, direction x and y, speed, kind; flags follow for vehicles. */
+  constructor(private readonly stride = VEHICLE_BUFFER_STRIDE) {}
+
   pushFrame(vehicles: Float32Array, nowMs: number, simSpeed: number): void {
-    const newCount = Math.floor(vehicles.length / VEHICLE_BUFFER_STRIDE);
+    const newCount = Math.floor(vehicles.length / this.stride);
 
     // Swap current -> previous
     this.prevBuf = this.currBuf;
@@ -36,7 +39,7 @@ export class TrafficSnapshotInterpolator {
 
     const nextMap = new Map<number, number>();
     for (let i = 0; i < newCount; i++) {
-      const id = vehicles[i * VEHICLE_BUFFER_STRIDE];
+      const id = vehicles[i * this.stride];
       if (id !== undefined) {
         nextMap.set(id, i);
       }
@@ -72,7 +75,7 @@ export class TrafficSnapshotInterpolator {
 
   getVehicleIdAtSlot(slot: number): number | null {
     if (slot < 0 || slot >= this.count) return null;
-    const id = this.currBuf[slot * VEHICLE_BUFFER_STRIDE];
+    const id = this.currBuf[slot * this.stride];
     return id !== undefined ? id : null;
   }
 
@@ -89,7 +92,7 @@ export class TrafficSnapshotInterpolator {
    */
   sampleSlot(slot: number, alpha: number, out: InterpolatedPose): boolean {
     if (slot < 0 || slot >= this.count) return false;
-    const base = slot * VEHICLE_BUFFER_STRIDE;
+    const base = slot * this.stride;
     const id = this.currBuf[base] ?? 0;
     const cx = this.currBuf[base + 1] ?? 0;
     const cy = this.currBuf[base + 2] ?? 0;
@@ -97,7 +100,7 @@ export class TrafficSnapshotInterpolator {
     const cuy = this.currBuf[base + 4] ?? 0;
     const cspd = this.currBuf[base + 5] ?? 0;
     const ctype = this.currBuf[base + 6] ?? 0;
-    const cflags = this.currBuf[base + 7] ?? 0;
+    const cflags = this.stride > 7 ? (this.currBuf[base + 7] ?? 0) : 0;
 
     out.id = id;
     out.type = ctype;
@@ -113,7 +116,7 @@ export class TrafficSnapshotInterpolator {
       return true;
     }
 
-    const pBase = prevSlot * VEHICLE_BUFFER_STRIDE;
+    const pBase = prevSlot * this.stride;
     const px = this.prevBuf[pBase + 1] ?? cx;
     const py = this.prevBuf[pBase + 2] ?? cy;
     const dx = cx - px;

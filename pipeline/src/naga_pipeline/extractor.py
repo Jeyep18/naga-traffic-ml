@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import struct
 import time
 import xml.etree.ElementTree as ET
@@ -79,6 +80,12 @@ class ExtractedOsmData:
     water_polygons: list[RawWay] = field(default_factory=list)
     water_lines: list[RawWay] = field(default_factory=list)
     pois: list[RawPoi] = field(default_factory=list)
+    crossings: list[tuple[int, float, float]] = field(default_factory=list)
+
+
+def parse_width(tags: dict[str, str]) -> float:
+    m = re.search(r"\d+(?:\.\d+)?", tags.get("width", ""))
+    return min(30.0, float(m.group(0))) if m else 0.0
 
 
 def _in_bbox(lon: float, lat: float, bbox: tuple[float, float, float, float], pad: float = 0.0) -> bool:
@@ -621,6 +628,8 @@ def extract_osm_features(
             if tags and _in_bbox(lon, lat, outer_bbox, pad=0.001):
                 if tags.get("highway") == "traffic_signals":
                     data.signal_coords.append((nid, lon, lat))
+                if tags.get("highway") == "crossing" and tags.get("crossing") != "unmarked":
+                    data.crossings.append((nid, lon, lat))
                 cat = _classify_poi(tags)
                 if cat is not None:
                     data.pois.append(RawPoi(f"node-{nid}", cat, tags.get("name"), lon, lat))

@@ -11,7 +11,7 @@ RUNNER = ROOT / "packages/sim-runner/dist/runner.mjs"
 NETWORK = ROOT / "data/naga-centro-magsaysay/network.json"
 
 # Default trips per minute, as in packages/sim-core/src/nagaLocalData.ts
-DEFAULT_RATES = {"morning_rush": 70, "midday": 60, "evening_rush": 70, "late_night": 25}
+DEFAULT_RATES = {"morning_rush": 60, "midday": 55, "evening_rush": 60, "late_night": 25}
 
 
 class SimProcess:

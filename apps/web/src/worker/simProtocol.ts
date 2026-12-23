@@ -5,6 +5,7 @@ import type {
   SignalRuntimeState,
   SimMetrics,
   SimNetwork,
+  StreetPaint,
   TimeOfDayId,
   VehicleInspectInfo,
 } from "@naga/sim-core";
@@ -86,6 +87,9 @@ export type WorkerToMainMessage =
       arrivedVehicleId: number | null;
       curbObstacles?: CurbObstacleSnapshot[];
       stations?: NagaStandbyStation[];
+      /** People on foot, seven values each (`PEDESTRIAN_BUFFER_STRIDE`). */
+      people: Float32Array;
+      streetPaint?: StreetPaint;
     }
   | {
       type: "metrics";

@@ -49,6 +49,14 @@ SYNTHETIC_OSM_XML = """<?xml version='1.0' encoding='UTF-8'?>
   <node id="202" lat="13.6225" lon="123.1895" version="1"/>
 
   <!-- POI -->
+  <node id="401" lat="13.6232" lon="123.1880" version="1">
+    <tag k="highway" v="crossing"/>
+    <tag k="crossing" v="marked"/>
+  </node>
+  <node id="402" lat="13.6233" lon="123.1880" version="1">
+    <tag k="highway" v="crossing"/>
+    <tag k="crossing" v="unmarked"/>
+  </node>
   <node id="301" lat="13.6238" lon="123.1878" version="1">
     <tag k="amenity" v="school"/>
     <tag k="name" v="Test Naga High School"/>
@@ -94,6 +102,7 @@ SYNTHETIC_OSM_XML = """<?xml version='1.0' encoding='UTF-8'?>
     <nd ref="4"/><nd ref="5"/><nd ref="6"/>
     <tag k="highway" v="secondary"/>
     <tag k="name" v="Magsaysay Avenue"/>
+    <tag k="width" v="11"/>
     <tag k="lanes" v="1"/>
   </way>
   <!-- Outer residential spur (outside Centro -> contextRoads only) -->
@@ -221,6 +230,14 @@ def test_build_district_validates_connectivity_provenance_and_no_nonroad_edges(t
     assert math.isclose(h_b.heightM, 14.0, rel_tol=1e-2)
 
     assert len(water.polygons) >= 1
+    # Painted crossings are kept for the walkers; unmarked ones are not
+    assert [c.osmId for c in network.crossings] == [401]
+
+    # A mapped street width beyond the lanes becomes a shoulder on both sides
+    avenue = by_name["Magsaysay Avenue"]
+    assert math.isclose(avenue.shoulderM, 5.5 - avenue.lanes * avenue.laneWidthM, abs_tol=0.01)
+    assert by_name["Panganiban Drive"].shoulderM == 0
+
     assert len(network.pois) == 1
 
 

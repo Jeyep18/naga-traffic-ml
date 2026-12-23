@@ -14,6 +14,7 @@ export {
   TIME_OF_DAY_LIST,
   TIME_OF_DAY_PROFILES,
 } from "./nagaLocalData";
+export { PEDESTRIAN_BUFFER_STRIDE, PedestrianState } from "./pedestrians";
 export { SeededRng } from "./prng";
 export { findRoute, type RoutableEdge } from "./router";
 export {
@@ -36,6 +37,7 @@ export {
 export { SignalController } from "./signals";
 export {
   type ControlType,
+  type CrosswalkPaint,
   type CurbObstacleSnapshot,
   type FleetCounts,
   type FleetMixWeights,
@@ -43,6 +45,7 @@ export {
   type JeepneyStopPolicy,
   type NagaStandbyStation,
   type PhaseArbitration,
+  type PedestrianMetrics,
   type Point2D,
   type Provenance,
   type SignalControlMode,
@@ -59,6 +62,8 @@ export {
   type SimSignalConfig,
   type SimSignalPhase,
   type SimTurnMovement,
+  type StopLinePaint,
+  type StreetPaint,
   type TimeOfDayId,
   type TimeOfDayProfile,
   type TurnType,

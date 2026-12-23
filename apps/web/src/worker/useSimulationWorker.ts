@@ -1,4 +1,8 @@
-import type { CurbObstacleSnapshot, SignalRuntimeState } from "@naga/sim-core";
+import {
+  type CurbObstacleSnapshot,
+  PEDESTRIAN_BUFFER_STRIDE,
+  type SignalRuntimeState,
+} from "@naga/sim-core";
 import { type RefObject, useEffect, useRef } from "react";
 
 import type { DistrictBundle } from "@/data/schemas";
@@ -9,6 +13,7 @@ import type { MainToWorkerMessage, WorkerToMainMessage } from "./simProtocol";
 
 export interface LiveSimFrameRef {
   interpolator: TrafficSnapshotInterpolator;
+  people: TrafficSnapshotInterpolator;
   signalLightByNodeId: Map<string, SignalRuntimeState>;
   disabledSignalNodeIds: Set<string>;
   signalVersion: number;
@@ -35,6 +40,7 @@ export function applyWorkerMessage(
 
   if (msg.type === "frame") {
     frameState.interpolator.pushFrame(msg.vehicles, nowMs, simSpeed);
+    frameState.people.pushFrame(msg.people, nowMs, simSpeed);
     frameState.signalLightByNodeId.clear();
     for (let i = 0; i < msg.signals.length; i++) {
       const sig = msg.signals[i];
@@ -51,6 +57,7 @@ export function applyWorkerMessage(
     if (msg.stations !== undefined) {
       st.setStations(msg.stations);
     }
+    if (msg.streetPaint !== undefined) st.setStreetPaint(msg.streetPaint);
     if (st.selectedNodeId !== null) {
       const liveSig = frameState.signalLightByNodeId.get(st.selectedNodeId) ?? null;
       if (
@@ -113,6 +120,7 @@ export function applyWorkerMessage(
 export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<LiveSimFrameRef> {
   const frameRef = useRef<LiveSimFrameRef>({
     interpolator: new TrafficSnapshotInterpolator(),
+    people: new TrafficSnapshotInterpolator(PEDESTRIAN_BUFFER_STRIDE),
     signalLightByNodeId: new Map(),
     disabledSignalNodeIds: new Set(),
     signalVersion: 0,
@@ -152,6 +160,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
 
     const frameState = frameRef.current;
     frameState.interpolator.clear();
+    frameState.people.clear();
     frameState.signalLightByNodeId.clear();
     frameState.disabledSignalNodeIds.clear();
     frameState.curbObstacles = [];
@@ -184,6 +193,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
         nodes: bundle.network.nodes,
         edges: bundle.network.edges,
         pois: bundle.network.pois,
+        crossings: bundle.network.crossings,
       },
       seed: store.simSeed,
       maxVehicles: store.maxVehicles,
@@ -276,6 +286,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     const runId = activeRunIdRef.current;
 
     frameRef.current.interpolator.clear();
+    frameRef.current.people.clear();
     frameRef.current.signalLightByNodeId.clear();
     frameRef.current.curbObstacles = [];
     frameRef.current.obstacleVersion += 1;

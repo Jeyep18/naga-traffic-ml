@@ -10,6 +10,7 @@ An interactive 3D browser sandbox for simulating traffic on Naga City's real Ope
 - **M2 to M4:** Live traffic simulation in a Web Worker, sandbox edits with Undo and Before vs After, and the local Naga fleet.
 - **M5 (Traffic lights):** Fixed, longest-queue and trained AI signal control. See [docs/handoff/m5.md](docs/handoff/m5.md) for results and limits.
 - **M6 (Visuals):** Realistic citywide 3D scenery, landmarks, smooth traffic colors and a simpler interface. See [docs/handoff/m6.md](docs/handoff/m6.md).
+- **M7 (People):** Pedestrians who cross, gather and catch rides, and vehicles that stop for them. See [docs/handoff/m7.md](docs/handoff/m7.md).
 
 ## Local development
 

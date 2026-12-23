@@ -25,7 +25,9 @@ import {
 import { SceneLighting } from "@/scene/SceneLighting";
 import { SCENE_UNIFORMS } from "@/scene/sceneUniforms";
 import { SignalAssembly } from "@/scene/SignalAssembly";
+import { PeopleLayer } from "@/scene/PeopleLayer";
 import { StationMarkers } from "@/scene/StationMarkers";
+import { CrosswalkLayer } from "@/scene/CrosswalkLayer";
 import { StreetScenery } from "@/scene/StreetScenery";
 import { TRAFFIC_TEXTURE_WIDTH, TrafficColorSmoother } from "@/scene/trafficColors";
 import { TrafficLayer } from "@/scene/TrafficLayer";
@@ -717,7 +719,9 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
       )}
 
       {/* Live interpolated M4 Naga 6-class vehicles + curbside parked cars & standby queues */}
+      <CrosswalkLayer />
       <TrafficLayer simFrameRef={simFrameRef} />
+      <PeopleLayer simFrameRef={simFrameRef} />
 
       {/* 18 user-marked tricycle/e-trike standby stations + Bicol Central Station (CBD Bus Terminal) */}
       {showStationMarkers && (

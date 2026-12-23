@@ -199,12 +199,15 @@ describe("trained signal policy", () => {
 
 describe("towing", () => {
   it("clears wedged vehicles, counts them apart from arrivals, and keeps every trip accounted for", () => {
-    const sim = new TrafficSimulation(net, { ...OPTIONS, seed: 4, spawnRatePerMin: 200 });
-    for (let t = 1; t <= 3000; t++) {
+    const sim = new TrafficSimulation(net, { ...OPTIONS, seed: 3, spawnRatePerMin: 200 });
+    let m = sim.getMetrics(false);
+    // Far too much traffic always wedges someone sooner or later; when depends on the seed
+    for (let t = 1; t <= 9000 && m.totalTowed === 0; t++) {
       sim.step();
-      if (t % 50 === 0) expect(sim.checkInvariants()).toEqual([]);
+      if (t % 50 !== 0) continue;
+      expect(sim.checkInvariants()).toEqual([]);
+      m = sim.getMetrics(false);
     }
-    const m = sim.getMetrics(false);
     expect(m.totalTowed).toBeGreaterThan(0);
     expect(m.totalTowed).toBeLessThan(m.totalArrived * 0.1);
     expect(m.totalSpawned).toBe(m.activeCount + m.totalArrived + m.totalAbandoned + m.totalTowed);

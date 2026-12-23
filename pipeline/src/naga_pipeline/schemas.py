@@ -95,6 +95,8 @@ class EdgeData(BaseModel):
     lanesSource: Provenance
     laneWidthM: float = Field(gt=1.5, le=5.0)
     laneWidthSource: Provenance = "estimated"
+    # Paved width outside the lanes on each side, where OSM gives the street's full width
+    shoulderM: float = Field(default=0.0, ge=0.0)
     maxSpeedMps: float = Field(gt=1.0, le=40.0)
     speedSource: Provenance
     lengthM: float = Field(ge=1.0)
@@ -125,6 +127,14 @@ class PoiData(BaseModel):
     y: float
     nearestNodeId: str
     weight: float = Field(gt=0)
+
+
+class CrossingData(BaseModel):
+    """Pedestrian crossing mapped in OSM. The simulator snaps it to the nearest road."""
+
+    osmId: int
+    x: float
+    y: float
 
 
 class NetworkStats(BaseModel):
@@ -159,6 +169,7 @@ class NetworkFile(BaseModel):
     edges: list[EdgeData]
     contextRoads: list[ContextRoad] = Field(default_factory=list)
     pois: list[PoiData] = Field(default_factory=list)
+    crossings: list[CrossingData] = Field(default_factory=list)
 
 
 class BuildingData(BaseModel):

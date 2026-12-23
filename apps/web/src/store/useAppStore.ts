@@ -1,6 +1,7 @@
 import {
   type JeepneyStopPolicy,
   type NagaStandbyStation,
+  type StreetPaint,
   type ScenarioEdit,
   type SignalRuntimeState,
   type SimMetrics,
@@ -212,6 +213,7 @@ interface AppState {
   jeepneyStopPolicy: JeepneyStopPolicy;
   showStationMarkers: boolean;
   stations: readonly NagaStandbyStation[];
+  streetPaint: StreetPaint | null;
   selectedStationId: string | null;
   simMetrics: SimMetrics | null;
   workerError: string | null;
@@ -260,6 +262,7 @@ interface AppState {
   setEnableCurbParking: (enabled: boolean) => void;
   setShowStationMarkers: (show: boolean) => void;
   setStations: (stations: readonly NagaStandbyStation[]) => void;
+  setStreetPaint: (streetPaint: StreetPaint) => void;
   selectStation: (stationId: string | null) => void;
   startBenchmark: (rate: number) => void;
   resetSim: () => void;
@@ -375,6 +378,7 @@ export const useAppStore = create<AppState>((set) => ({
   jeepneyStopPolicy: "anywhere",
   showStationMarkers: true,
   stations: [],
+  streetPaint: null,
   selectedStationId: null,
   simMetrics: null,
   workerError: null,
@@ -521,6 +525,7 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   setShowStationMarkers: (show) => set({ showStationMarkers: show }),
   setStations: (stations) => set({ stations }),
+  setStreetPaint: (streetPaint) => set({ streetPaint }),
   startBenchmark: (rate) =>
     set((s) => {
       const clamped = Math.max(0, Math.min(3000, rate));

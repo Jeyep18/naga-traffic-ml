@@ -37,7 +37,7 @@ export const TIME_OF_DAY_PROFILES: Readonly<Record<TimeOfDayId, TimeOfDayProfile
     id: "morning_rush",
     label: "7:30 AM Rush",
     clockHint: "School & office inflow",
-    defaultSpawnRatePerMin: 70,
+    defaultSpawnRatePerMin: 60,
     fleetMix: NAGA_DEFAULT_FLEET_MIX,
     originCategoryBoost: {
       bus_station: 1.6,
@@ -58,7 +58,7 @@ export const TIME_OF_DAY_PROFILES: Readonly<Record<TimeOfDayId, TimeOfDayProfile
     id: "midday",
     label: "12:00 PM Midday",
     clockHint: "Centro & SM errands",
-    defaultSpawnRatePerMin: 60,
+    defaultSpawnRatePerMin: 55,
     fleetMix: {
       car: 0.28,
       motorcycle: 0.34,
@@ -85,7 +85,7 @@ export const TIME_OF_DAY_PROFILES: Readonly<Record<TimeOfDayId, TimeOfDayProfile
     id: "evening_rush",
     label: "5:30 PM Evening",
     clockHint: "Outbound commute surge",
-    defaultSpawnRatePerMin: 70,
+    defaultSpawnRatePerMin: 60,
     fleetMix: {
       car: 0.3,
       motorcycle: 0.39,

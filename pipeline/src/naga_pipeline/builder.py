@@ -14,7 +14,12 @@ import osmnx as ox
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.ops import unary_union
 
-from naga_pipeline.extractor import DRIVABLE_HIGHWAYS, ExtractedOsmData, extract_osm_features
+from naga_pipeline.extractor import (
+    DRIVABLE_HIGHWAYS,
+    ExtractedOsmData,
+    extract_osm_features,
+    parse_width,
+)
 from naga_pipeline.projection import (
     LocalProjector,
     compute_polyline_kinematics,
@@ -26,6 +31,7 @@ from naga_pipeline.schemas import (
     BuildingData,
     BuildingsFile,
     ContextRoad,
+    CrossingData,
     EdgeData,
     NetworkFile,
     NetworkStats,
@@ -423,6 +429,7 @@ def build_district_from_osm_xml(
     raw_road_tags_by_way: dict[int, dict[str, str]] = {
         rw.osm_id: rw.tags for rw in extracted.road_ways
     }
+    way_width = {wid: parse_width(tags) for wid, tags in raw_road_tags_by_way.items()}
 
     # 1. Load raw unsimplified graph via OSMnx 2.2
     raw_graph: nx.MultiDiGraph = ox.graph_from_xml(
@@ -657,13 +664,17 @@ def build_district_from_osm_xml(
         lane_width = DEFAULT_LANE_WIDTH_M.get(hw_base, 3.0)
         max_speed, speed_src = _parse_speed_mps(_first_str(data.get("_speed_raw")), hw_base)
 
+        half_lanes = lanes * lane_width * (0.5 if oneway else 1.0)
+        osm_way_id = _first_int(data.get("osmid"))
+        shoulder = max(0.0, way_width.get(osm_way_id or 0, 0.0) * 0.5 - half_lanes)
+
         setback = min(length_m * 0.22, max(3.5, lanes * lane_width * 1.1))
         eid = f"e{edge_counter}"
         edge_counter += 1
 
         edges_by_id[eid] = EdgeData(
             id=eid,
-            osmWayId=_first_int(data.get("osmid")),
+            osmWayId=osm_way_id,
             fromNode=node_id_map[u],
             toNode=node_id_map[v],
             name=_first_str(data.get("name")),
@@ -674,6 +685,7 @@ def build_district_from_osm_xml(
             lanesSource=lanes_src,
             laneWidthM=lane_width,
             laneWidthSource="estimated",
+            shoulderM=round(shoulder, 2),
             maxSpeedMps=max_speed,
             speedSource=speed_src,
             lengthM=length_m,
@@ -714,6 +726,11 @@ def build_district_from_osm_xml(
                 )
             )
             ctx_counter += 1
+
+    crossings: list[CrossingData] = []
+    for osm_id, lon, lat in extracted.crossings:
+        cx, cy = projector.to_local(lon, lat)
+        crossings.append(CrossingData(osmId=osm_id, x=cx, y=cy))
 
     # 10. Snap POIs to nearest final simulation node
     node_list = list(nodes_by_id.values())
@@ -851,6 +868,7 @@ def build_district_from_osm_xml(
         edges=edges_list,
         contextRoads=context_roads,
         pois=pois,
+        crossings=crossings,
     )
 
     buildings_file = BuildingsFile(

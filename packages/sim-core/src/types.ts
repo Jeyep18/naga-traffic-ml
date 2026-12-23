@@ -63,6 +63,8 @@ export interface SimEdge {
   readonly lanesSource: Provenance;
   readonly laneWidthM: number;
   readonly laneWidthSource: Provenance;
+  /** Paved width (m) outside the lanes on each side, up to the curb. */
+  readonly shoulderM?: number;
   readonly maxSpeedMps: number;
   readonly speedSource: Provenance;
   readonly lengthM: number;
@@ -83,12 +85,20 @@ export interface SimPoi {
   readonly weight: number;
 }
 
+/** A pedestrian crossing mapped in OSM. */
+export interface SimCrossing {
+  readonly osmId: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 export interface SimNetwork {
   readonly version: 1;
   readonly districtId: string;
   readonly nodes: readonly SimNode[];
   readonly edges: readonly SimEdge[];
   readonly pois: readonly SimPoi[];
+  readonly crossings?: readonly SimCrossing[];
 }
 
 /**
@@ -302,6 +312,7 @@ export const enum VehicleStateFlags {
   LoadingPassengers = 16,
   SideFiltering = 32,
   StandbyAtStation = 64,
+  YieldingToPeople = 128,
 }
 
 /**
@@ -355,6 +366,44 @@ export interface FleetCounts {
   readonly bus: number;
 }
 
+export interface PedestrianMetrics {
+  readonly people: number;
+  readonly crossing: number;
+  readonly waitingToCross: number;
+  readonly waitingForRide: number;
+  readonly gathered: number;
+  readonly totalCrossings: number;
+  readonly avgCrossingWaitSec: number;
+  readonly totalPickedUp: number;
+  readonly totalDroppedOff: number;
+  /** People who waited 6 minutes for a ride and walked instead. */
+  readonly totalGaveUp: number;
+}
+
+/** A painted crosswalk between two curbs. */
+export interface CrosswalkPaint {
+  readonly ax: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly halfDepthM: number;
+  readonly source: Provenance;
+}
+
+/** A painted line across an edge's lanes; `x, y` is its middle and `ux, uy` the travel direction. */
+export interface StopLinePaint {
+  readonly x: number;
+  readonly y: number;
+  readonly ux: number;
+  readonly uy: number;
+  readonly widthM: number;
+}
+
+export interface StreetPaint {
+  readonly crosswalks: readonly CrosswalkPaint[];
+  readonly stopLines: readonly StopLinePaint[];
+}
+
 export interface SimMetrics {
   readonly tick: number;
   readonly simTimeSec: number;
@@ -375,6 +424,8 @@ export interface SimMetrics {
   readonly parkedObstacleCount: number;
   readonly loadingCount: number;
   readonly filteringCount: number;
+  /** Null when the run has no people. */
+  readonly pedestrians: PedestrianMetrics | null;
 }
 
 export interface VehicleInspectInfo {
@@ -396,7 +447,7 @@ export interface VehicleInspectInfo {
 }
 
 export interface InvariantViolation {
-  readonly kind: "overlap" | "red_light" | "conservation" | "nan_state";
+  readonly kind: "overlap" | "red_light" | "conservation" | "nan_state" | "pedestrian_hit";
   readonly detail: string;
 }
 
@@ -409,6 +460,7 @@ export interface SimOptions {
   readonly fleetMix?: Partial<FleetMixWeights>;
   readonly enableCurbParking?: boolean;
   readonly enableLocalBehaviors?: boolean;
+  readonly enablePedestrians?: boolean;
   readonly jeepneyStopPolicy?: JeepneyStopPolicy;
   readonly signalControl?: SignalControlMode;
 }

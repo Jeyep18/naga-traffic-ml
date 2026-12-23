@@ -228,6 +228,7 @@ function emitSnapshot(
   if (!sim) return;
 
   const vehicles = sim.packVehicleBuffer();
+  const people = sim.packPedestrianBuffer();
   const signals = sim.getSignalStates();
   const count = vehicles.length / VEHICLE_BUFFER_STRIDE;
 
@@ -258,15 +259,16 @@ function emitSnapshot(
     tick: metrics.tick,
     simTimeSec: metrics.simTimeSec,
     vehicles,
+    people,
     count,
     signals,
     followedVehicleId: requestedFollowId,
     followedInfo,
     arrivedVehicleId,
     ...(shouldSendObstacles ? { curbObstacles: sim.getCurbObstacles() } : {}),
-    ...(includeStations ? { stations: [...sim.stations] } : {}),
+    ...(includeStations ? { stations: [...sim.stations], streetPaint: sim.getStreetPaint() } : {}),
   };
-  workerSelf.postMessage(frameMsg, [vehicles.buffer]);
+  workerSelf.postMessage(frameMsg, [vehicles.buffer, people.buffer]);
 
   const now = Date.now();
   if (forceMetrics || now - lastMetricsMs >= METRICS_INTERVAL_MS) {

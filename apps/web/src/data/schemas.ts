@@ -83,6 +83,7 @@ export const EdgeDataSchema = z
     lanesSource: ProvenanceSchema,
     laneWidthM: z.number().gt(1.5).lte(5.0),
     laneWidthSource: ProvenanceSchema.default("estimated"),
+    shoulderM: z.number().min(0).default(0),
     maxSpeedMps: z.number().gt(1.0).lte(40.0),
     speedSource: ProvenanceSchema,
     lengthM: z.number().gte(1.0),
@@ -138,6 +139,7 @@ export const NetworkFileSchema = z.object({
   edges: z.array(EdgeDataSchema).min(1),
   contextRoads: z.array(ContextRoadSchema),
   pois: z.array(PoiDataSchema),
+  crossings: z.array(z.object({ osmId: z.number(), x: z.number(), y: z.number() })).default([]),
 });
 
 export const BuildingDataSchema = z.object({

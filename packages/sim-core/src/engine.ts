@@ -20,6 +20,7 @@ import {
   resolveNagaStations,
   TIME_OF_DAY_PROFILES,
 } from "./nagaLocalData";
+import { PedestrianModel, type StreetView, type VehicleApproach, WalkSignal } from "./pedestrians";
 import { SeededRng } from "./prng";
 import { findRoute, type RoutableEdge } from "./router";
 import type { ScenarioEdit } from "./scenario";
@@ -42,6 +43,7 @@ import {
   type SimNode,
   type SimOptions,
   type SimTurnMovement,
+  type StreetPaint,
   type TimeOfDayId,
   VEHICLE_BUFFER_STRIDE,
   VEHICLE_PROFILES,
@@ -50,6 +52,14 @@ import {
   VehicleStateFlags,
   VehicleTypeCode,
 } from "./types";
+import {
+  buildWalkNetwork,
+  crossSite,
+  edgeSiteConflicts,
+  type SiteConflict,
+  stopLineBeforeCrosswalk,
+  type WalkSite,
+} from "./walkNetwork";
 
 const FIXED_DT_SEC = 0.1;
 const HARD_MIN_GAP_M = 0.35;
@@ -68,9 +78,21 @@ const SIDE_FILTER_LAT_M = 1.62; // Right-edge/curbside motorcycle filtering offs
 const CURB_PARKED_LAT_M = 1.68; // Curb/sidewalk-edge offset for parked cars (latMin = +0.78 m)
 const STATION_STANDBY_LAT_M = 2.12; // Sidewalk-edge standby queue offset (latMin >= +1.39 m, clear of moving lanes)
 const SPATIAL_CELL_M = 12;
+/** Half size (m) of the box that keeps vehicles off a person on the road. */
+const PERSON_BOX_HALF_M = 0.18;
+/** Closer than this (m) to the middle of a person, a vehicle would touch them. */
+const PERSON_BODY_M = 0.15;
+const SEATS: Readonly<Partial<Record<VehicleTypeCode, number>>> = {
+  [VehicleTypeCode.Car]: 3,
+  [VehicleTypeCode.Jeepney]: 18,
+  [VehicleTypeCode.Tricycle]: 4,
+  [VehicleTypeCode.ETrike]: 5,
+};
+const PASSENGER_SEED_SALT = 0x71c9e24b;
 
 interface SpatialEntry {
-  readonly vehicleId: number; // > 0 for active vehicles, 0 for stationary curb obstacles
+  /** > 0 for vehicles, 0 for stationary curb obstacles, minus the person's id for people on the road. */
+  readonly vehicleId: number;
   readonly obstacleId: number;
   x: number;
   y: number;
@@ -212,6 +234,10 @@ interface VehicleInternal {
   totalWaitTicks: number;
   rerouteCount: number;
   knownPenalties: Map<number, number>;
+  /** Passengers who may still get off (jeepneys and tricycles). */
+  passengers: number;
+  /** People stepping on at the current stop. */
+  boarding: number;
 }
 
 const HASH_F64_BUF = new ArrayBuffer(8);
@@ -408,6 +434,26 @@ export class TrafficSimulation {
   private redLightViolations = 0;
   private lastTickCrossings: CrossingRecord[] = [];
 
+  // People on foot, and where vehicle paths meet the places they cross
+  private readonly people: PedestrianModel | null;
+  readonly walkSites: readonly WalkSite[];
+  private readonly passengerRng: SeededRng;
+  private readonly edgeConflicts: SiteConflict[][] = [];
+  private readonly movementConflicts: SiteConflict[][] = [];
+  /** Room (m) to keep free for a marked crosswalk at the start of each edge. */
+  private readonly exitCrosswalkM: Float64Array;
+  /** Per site, the signal phases during which people may cross; null without a light. */
+  private readonly walkPhases: (boolean[] | null)[] = [];
+  private readonly approachesBySite: Map<number, VehicleApproach[]> = new Map();
+  private readonly personEntries: Map<number, SpatialEntry> = new Map();
+  private readonly conflictsAhead: { conflict: SiteConflict; distM: number; onEdge: boolean }[] =
+    [];
+  private readonly streetView: StreetView = {
+    approaches: (siteIdx) => this.approachesBySite.get(siteIdx) ?? [],
+    walkSignal: (siteIdx) => this.walkSignal(siteIdx),
+    bodyDistance: (x, y) => this.bodyDistance(x, y),
+  };
+
   private readonly scratchPose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
   private readonly checkPose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
 
@@ -580,8 +626,14 @@ export class TrafficSimulation {
     // Keep waiting vehicles clear of cross-movements and exit lanes, then derive conflict sets
     // from the true finite-width 2D envelopes of the resulting turn paths.
     this.compileChoiceSignals();
+    const enablePedestrians = options.enablePedestrians ?? isNagaDistrict;
+    const walkNetwork = enablePedestrians ? buildWalkNetwork(network) : null;
+    this.walkSites = walkNetwork?.sites ?? [];
+    this.exitCrosswalkM = new Float64Array(this.edges.length);
+    for (const site of this.walkSites) this.keepCrosswalkClear(site);
     this.setBackStopLines();
     this.extendMovementsToStopLines();
+    this.compileSiteConflicts();
     this.augmentPhysicalMovementConflicts();
 
     // Resolve the 18 user-marked tricycle/e-trike standby stations + Bicol Central Station
@@ -616,7 +668,239 @@ export class TrafficSimulation {
 
     this.rebuildOdPools();
     this.rebuildCurbObstacles();
+    this.passengerRng = new SeededRng(this.seed ^ PASSENGER_SEED_SALT);
+    this.people =
+      walkNetwork &&
+      new PedestrianModel(
+        walkNetwork,
+        network,
+        this.seed,
+        this.timeOfDay,
+        // Rides pass often enough on through roads, not on side streets
+        this.edges.map(
+          (e) => e.data.highway !== "residential" && e.stopLineS - e.entryOffsetS >= 45,
+        ),
+        this.stations.flatMap((st) => {
+          const edgeIdx = this.edgeIndexById.get(st.edgeId);
+          return st.kind === "tricycle_etrike_station" && edgeIdx !== undefined
+            ? [{ edgeIdx, s: st.sOnEdge }]
+            : [];
+        }),
+      );
     this.rebuildPhysicalGrid();
+    this.people?.settle(this.streetView);
+    this.updatePersonEntries();
+  }
+
+  /** Moves the stop line behind a marked crosswalk and keeps room for it past the junction. */
+  private keepCrosswalkClear(site: WalkSite): void {
+    if (!site.marked || site.nodeIdx < 0) return;
+    for (const idx of [site.edgeIdx, site.reverseEdgeIdx]) {
+      const edge = this.edges[idx];
+      if (!edge) continue;
+      const stopS = stopLineBeforeCrosswalk(site, edge.data, idx);
+      if (stopS !== null) edge.stopLineS = Math.min(edge.stopLineS, stopS);
+      else {
+        const s = idx === site.edgeIdx ? site.s : edge.data.lengthM - site.s;
+        this.exitCrosswalkM[idx] = Math.max(0, s + site.halfDepthM + 0.3 - edge.entryOffsetS);
+      }
+    }
+  }
+
+  private compileSiteConflicts(): void {
+    const edgeData = this.edges.map((e) => e.data);
+    const sitesByNode = new Map<number, WalkSite[]>();
+    for (const e of this.edges) this.edgeConflicts[e.index] = [];
+    for (const m of this.movements) this.movementConflicts[m.index] = [];
+    for (const site of this.walkSites) {
+      if (site.nodeIdx >= 0) {
+        const list = sitesByNode.get(site.nodeIdx);
+        if (list) list.push(site);
+        else sitesByNode.set(site.nodeIdx, [site]);
+      }
+      for (const idx of [site.edgeIdx, site.reverseEdgeIdx]) {
+        const edge = this.edges[idx];
+        if (!edge) continue;
+        for (const c of edgeSiteConflicts(site, edgeData, idx)) {
+          if (c.s >= edge.entryOffsetS && c.s <= edge.stopLineS) this.edgeConflicts[idx]?.push(c);
+        }
+      }
+      this.walkPhases.push(this.phasesForWalking(site));
+    }
+    for (const list of this.edgeConflicts) list.sort((a, b) => a.s - b.s);
+    for (const m of this.movements) {
+      const list = this.movementConflicts[m.index];
+      for (const site of sitesByNode.get(m.nodeIdx) ?? []) {
+        const hit = crossSite(site, m.data.points, m.data.segLengths);
+        if (hit) list?.push({ siteIdx: site.index, lane: 0, ...hit, uPerRight: 1 });
+      }
+      list?.sort((a, b) => a.s - b.s);
+    }
+  }
+
+  /**
+   * People walk while nothing drives off this arm and nothing comes straight onto it. Turning
+   * vehicles may still cross their path and must let them pass.
+   */
+  private phasesForWalking(site: WalkSite): boolean[] | null {
+    const node = this.nodes[site.nodeIdx];
+    if (!site.marked || node?.control !== "signal" || !node.signalConfig) return null;
+    const arm = [site.edgeIdx, site.reverseEdgeIdx].map((i) => this.edges[i]?.data.id);
+    const phases = node.signalConfig.phases.map((phase) => {
+      const allowed = new Set(phase.allowedMovementIds);
+      return !node.movements.some(
+        (m) =>
+          allowed.has(m.id) &&
+          (arm.includes(m.fromEdge) || (m.turnType === "straight" && arm.includes(m.toEdge))),
+      );
+    });
+    return phases.includes(true) ? phases : null;
+  }
+
+  private walkSignal(siteIdx: number): WalkSignal {
+    const site = this.walkSites[siteIdx];
+    const phases = this.walkPhases[siteIdx];
+    const state = site && phases ? this.signals.getSignalState(site.nodeIdx) : null;
+    if (!site || !phases || !state || this.disabledSignalNodeIds.has(state.nodeId)) {
+      return WalkSignal.None;
+    }
+    if (state.light !== "green" || !phases[state.phaseIndex]) return WalkSignal.Wait;
+    // Do not start when the light is about to change, unless the green is short anyway
+    const needTicks = (site.lengthM / 1.3) * 10 - 40;
+    return state.remainingTicks >= needTicks || state.elapsedTicks < 30
+      ? WalkSignal.Walk
+      : WalkSignal.Wait;
+  }
+
+  /** Lists the crossing places in use along a vehicle's path, as far as it may drive now. */
+  private listConflictsAhead(v: VehicleInternal, lookM: number, behindM: number): void {
+    const out = this.conflictsAhead;
+    out.length = 0;
+    const active = this.people?.activeSites;
+    if (!active) return;
+    const add = (list: SiteConflict[] | undefined, lane: number, offset: number, edge: boolean) => {
+      for (const c of list ?? []) {
+        if (active[c.siteIdx] !== 1 || (edge && c.lane !== lane)) continue;
+        const distM = c.s + offset;
+        if (distM > lookM) break;
+        if (distM >= -behindM) out.push({ conflict: c, distM, onEdge: edge });
+      }
+    };
+    let cm: CompiledMovement | null;
+    let toMovement: number;
+    if (v.location === "edge") {
+      const edge = this.edges[v.edgeIdx];
+      if (!edge) return;
+      add(this.edgeConflicts[v.edgeIdx], v.lane, -v.s, true);
+      toMovement = edge.stopLineS - v.s;
+      const next = v.routeEdgeIndices[v.routePos + 1];
+      if (toMovement > lookM || next === undefined) return;
+      cm = this.pickLegalMovement(v.edgeIdx, v.lane, next);
+      const isSignal = this.nodes[edge.toNodeIdx]?.control === "signal";
+      if (cm && isSignal && !this.signals.isMovementGreen(edge.toNodeIdx, cm.data.id)) return;
+    } else {
+      cm = this.movements[v.movementIdx] ?? null;
+      toMovement = -v.s;
+    }
+    const to = cm && this.edges[cm.toEdgeIdx];
+    if (!cm || !to) return;
+    add(this.movementConflicts[cm.index], 0, toMovement, false);
+    const toLane = Math.min(to.data.lanes - 1, cm.data.toLane);
+    const offset = toMovement + cm.data.lengthM - to.entryOffsetS;
+    add(this.edgeConflicts[cm.toEdgeIdx], toLane, offset, true);
+  }
+
+  private approachTo(v: VehicleInternal, c: SiteConflict, distM: number): VehicleApproach {
+    const site = this.walkSites[c.siteIdx];
+    return {
+      vehicleId: v.id,
+      u: c.u + c.uPerRight * v.lateralOffsetM,
+      halfW: v.profile.widthM * 0.5,
+      lengthM: v.profile.lengthM,
+      speed: v.speed,
+      distM,
+      halfDepthM: site?.halfDepthM ?? 0.5,
+    };
+  }
+
+  /** Moves everyone on foot, knowing where each vehicle is heading. */
+  private stepPeople(): void {
+    const { people } = this;
+    if (!people) return;
+    this.approachesBySite.clear();
+    for (const v of this.vehicles) {
+      const lookM = 14 + v.speed * 3 + (v.speed * v.speed) / 4;
+      this.listConflictsAhead(v, lookM, v.profile.lengthM + 3);
+      for (const { conflict, distM } of this.conflictsAhead) {
+        const list = this.approachesBySite.get(conflict.siteIdx);
+        const a = this.approachTo(v, conflict, distM);
+        if (list) list.push(a);
+        else this.approachesBySite.set(conflict.siteIdx, [a]);
+      }
+    }
+    people.step(this.streetView);
+    this.updatePersonEntries();
+  }
+
+  private updatePersonEntries(): void {
+    for (const e of this.personEntries.values()) this.removeSpatialEntryFromCells(e);
+    this.personEntries.clear();
+    for (const p of this.people?.people ?? []) {
+      // On the sidewalk, only people within reach of a passing vehicle matter
+      if (!this.people?.isOnRoad(p) && this.bodyDistance(p.x, p.y, 2) >= 2) continue;
+      const entry: SpatialEntry = {
+        vehicleId: -p.id,
+        obstacleId: 0,
+        x: p.x,
+        y: p.y,
+        ux: 1,
+        uy: 0,
+        speed: p.moving,
+        halfL: PERSON_BOX_HALF_M,
+        halfW: PERSON_BOX_HALF_M,
+        cellMinX: 0,
+        cellMaxX: -1,
+        cellMinY: 0,
+        cellMaxY: -1,
+      };
+      this.personEntries.set(p.id, entry);
+      this.insertSpatialEntry(entry);
+    }
+  }
+
+  private bodyDistance(x: number, y: number, reachM = 1): number {
+    let best = reachM;
+    const minX = Math.floor((x - reachM) / SPATIAL_CELL_M);
+    const maxX = Math.floor((x + reachM) / SPATIAL_CELL_M);
+    const minY = Math.floor((y - reachM) / SPATIAL_CELL_M);
+    const maxY = Math.floor((y + reachM) / SPATIAL_CELL_M);
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cy = minY; cy <= maxY; cy++) {
+        for (const e of this.spatialCells.get(spatialCellKey(cx, cy)) ?? []) {
+          if (e.vehicleId < 0) continue;
+          const dx = x - e.x;
+          const dy = y - e.y;
+          const along = Math.max(0, Math.abs(dx * e.ux + dy * e.uy) - e.halfL);
+          const across = Math.max(0, Math.abs(dy * e.ux - dx * e.uy) - e.halfW);
+          if (along >= best || across >= best) continue;
+          const d = Math.sqrt(along * along + across * across);
+          if (d < best) best = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Distance (m) a vehicle may still drive before it must stop for people, or Infinity. */
+  private stopForPeople(v: VehicleInternal): number {
+    const { people } = this;
+    if (!people) return Infinity;
+    this.listConflictsAhead(v, 8 + v.speed * 2 + (v.speed * v.speed) / 3, 0);
+    for (const { conflict, distM } of this.conflictsAhead) {
+      const a = this.approachTo(v, conflict, distM);
+      if (people.mustStop(conflict.siteIdx, a)) return Math.max(0, distM - a.halfDepthM - 0.5);
+    }
+    return Infinity;
   }
 
   /**
@@ -1172,6 +1456,8 @@ export class TrafficSimulation {
       this.scratchPose,
     );
     if (!this.canPassCurbObstacle(edge, s, lengthM, widthM, lateralOffsetM)) return false;
+    const { x, y } = this.scratchPose;
+    if (this.tick > 0 && this.people?.anyoneWithin(x, y, lengthM * 0.5 + 0.9)) return false;
     // Ensure a newly spawned parked car never physically overlaps an active vehicle on ANY edge
     const halfL = lengthM * 0.5 + 0.15;
     const halfW = widthM * 0.5 + 0.15;
@@ -1464,6 +1750,7 @@ export class TrafficSimulation {
       this.spatialByVehicleId.set(v.id, entry);
       this.insertSpatialEntry(entry);
     }
+    this.updatePersonEntries();
   }
 
   private upsertVehicleInGrid(v: VehicleInternal): void {
@@ -1671,6 +1958,7 @@ export class TrafficSimulation {
     this.fleetMix = this.normalizeMix(prof.fleetMix);
     this.rebuildOdPools();
     this.rebuildStationStandbyQueues();
+    this.people?.setTimeOfDay(profileId);
   }
 
   setCurbParkingEnabled(enabled: boolean): void {
@@ -1784,6 +2072,7 @@ export class TrafficSimulation {
     // 3. Reconcile curb parking toggle (no-op if unchanged; uses its own RNG stream)
     this.setCurbParkingEnabled(desiredCurbParking);
     this.setSignalControl(desiredSignalControl);
+    this.people?.setOnlyBays(this.jeepneyStopPolicy === "marked_stops_only");
 
     // 4. Cancel active mid-block jeepney stop plans when switched to marked-stops-only
     if (this.jeepneyStopPolicy === "marked_stops_only") {
@@ -1960,6 +2249,7 @@ export class TrafficSimulation {
 
     // 2. Spawn new trips up to active vehicle cap
     this.spawnVehicles();
+    this.stepPeople();
 
     // 3. Build deterministic 2D occupancy tables covering vehicles (head + trail) & curb obstacles
     const edgeLaneSpans = new Map<number, SegmentSpan[]>();
@@ -2382,6 +2672,7 @@ export class TrafficSimulation {
       }
     }
     if (chosenLane < 0) return null;
+    if (this.people?.anyoneWithin(this.checkPose.x, this.checkPose.y, 14, true)) return null;
 
     this.nextVehicleId += 1;
     const initialSpeed = Math.min(edge.data.maxSpeedMps * 0.5, profile.maxSpeedMps * 0.5);
@@ -2419,6 +2710,8 @@ export class TrafficSimulation {
       totalWaitTicks: 0,
       rerouteCount: 0,
       knownPenalties: new Map(),
+      passengers: this.initialPassengers(type),
+      boarding: 0,
     };
     this.assignEdgeStopPlan(vehicle, edge);
     this.updateVehiclePose(vehicle);
@@ -2432,10 +2725,83 @@ export class TrafficSimulation {
    * Plans deterministic curbside passenger stops for Jeepneys ("para po!" anywhere along long curb lanes)
    * and station pickups for Tricycles / E-Trikes passing one of the 18 user-marked Naga standby stations.
    */
+  private initialPassengers(type: VehicleTypeCode): number {
+    if (!this.people || type === VehicleTypeCode.Car) return 0;
+    const seats = SEATS[type];
+    return seats === undefined ? 0 : this.passengerRng.nextInt(seats);
+  }
+
+  /**
+   * With people in the run, a vehicle pulls over for a rider waiting at the curb, and jeepneys and
+   * tricycles sometimes stop to let a passenger off.
+   */
+  private planRiderStop(
+    v: VehicleInternal,
+    edge: CompiledEdge,
+    people: PedestrianModel,
+    entering: boolean,
+  ): void {
+    const seats = SEATS[v.type];
+    if (seats === undefined || v.lane !== 0) return;
+    const minS = v.s + 12;
+    const maxS = edge.stopLineS - 6;
+    if (maxS < minS) return;
+    const isCar = v.type === VehicleTypeCode.Car;
+    if (isCar && v.id % 3 !== 0) return;
+    if (entering && !isCar) people.noteRide(edge.index);
+    const bayS = this.trikeStationStopSByEdge.get(edge.index);
+    const onlyBays = this.jeepneyStopPolicy === "marked_stops_only";
+    if (v.passengers < seats) {
+      // Stop so that the rider is beside the middle of the vehicle
+      const half = v.profile.lengthM * 0.5;
+      const riderS = people.findRider(edge.index, v.type, minS - half, maxS - half);
+      if (riderS < Infinity) {
+        v.plannedStopS = Math.max(minS, riderS + half);
+        v.stopDwellTicks = 45;
+        return;
+      }
+    }
+    if (!entering || isCar || v.passengers === 0 || this.passengerRng.nextFloat() > 0.09) return;
+    if (onlyBays && bayS === undefined) return;
+    const stopS =
+      onlyBays && bayS !== undefined
+        ? bayS + v.profile.lengthM * 0.5
+        : minS + this.passengerRng.nextFloat() * (maxS - minS);
+    if (stopS < minS || stopS > maxS) return;
+    v.plannedStopS = stopS;
+    v.stopDwellTicks = 35;
+  }
+
+  /** Curb-side point (m) beside the middle of a stopped vehicle. */
+  private curbSideOf(v: VehicleInternal): { x: number; y: number } {
+    const out = v.profile.widthM * 0.5 + 0.45;
+    return { x: v.x + v.uy * out, y: v.y - v.ux * out };
+  }
+
+  /** Runs once when a planned stop begins: riders step up, or a passenger gets off. */
+  private beginCurbStop(v: VehicleInternal, people: PedestrianModel): void {
+    const side = this.curbSideOf(v);
+    const free = (SEATS[v.type] ?? 0) - v.passengers;
+    const n = people.startBoarding(v, v.s - v.profile.lengthM, v.s, free, side.x, side.y);
+    v.boarding = n;
+    if (n > 0) {
+      v.stopDwellTicks = 30 + n * 12;
+    } else if (v.passengers > 0 && v.type !== VehicleTypeCode.Car) {
+      v.passengers -= 1;
+      people.alight(v.edgeIdx, v.s - v.profile.lengthM * 0.5, side.x, side.y);
+      this.updatePersonEntries();
+    }
+  }
+
   private assignEdgeStopPlan(v: VehicleInternal, edge: CompiledEdge): void {
     v.plannedStopS = -1;
     v.stopDwellTicks = 0;
     v.stopCompletedOnEdge = false;
+    v.boarding = -1;
+    if (this.people) {
+      this.planRiderStop(v, edge, this.people, true);
+      return;
+    }
     if (!this.enableLocalBehaviors) return;
 
     const span = edge.stopLineS - edge.entryOffsetS;
@@ -3057,7 +3423,12 @@ export class TrafficSimulation {
           }
         }
 
-        const acc = computeIdmAcceleration(v.speed, params, gap, leaderSpeed);
+        let acc = computeIdmAcceleration(v.speed, params, gap, leaderSpeed);
+        const peopleStopM = this.stopForPeople(v);
+        if (peopleStopM < Infinity) {
+          acc = Math.min(acc, computeIdmAcceleration(v.speed, params, peopleStopM + 1, 0));
+          maxS = Math.min(maxS, v.s + peopleStopM);
+        }
         let vNext = v.speed + acc * this.dtSec;
         if (vNext < 0) vNext = 0;
         const ds = Math.max(0, 0.5 * (v.speed + vNext) * this.dtSec);
@@ -3072,7 +3443,9 @@ export class TrafficSimulation {
         v.lateralOffsetM = 0;
         v.targetLateralOffsetM = 0;
         v.stateFlags =
-          VehicleStateFlags.InIntersection | (acc < -0.8 ? VehicleStateFlags.Braking : 0);
+          VehicleStateFlags.InIntersection |
+          (acc < -0.8 ? VehicleStateFlags.Braking : 0) |
+          (peopleStopM < Infinity ? VehicleStateFlags.YieldingToPeople : 0);
 
         if (sNext >= cm.data.lengthM) {
           const excess = sNext - cm.data.lengthM;
@@ -3588,8 +3961,24 @@ export class TrafficSimulation {
           if (maxBehindLeader < hardMaxS) hardMaxS = maxBehindLeader;
         }
 
+        // 1a. Stop before a crossing place that someone is using or about to use
+        const peopleStopM = this.stopForPeople(v);
+        const stopsBeforeLine = v.s + peopleStopM <= edge.stopLineS;
+        if (peopleStopM < Infinity) {
+          const accPeople = computeIdmAcceleration(v.speed, params, peopleStopM + 1, 0);
+          if (stopsBeforeLine && accPeople < bestAcc) bestAcc = accPeople;
+          if (stopsBeforeLine) hardMaxS = Math.min(hardMaxS, v.s + peopleStopM);
+        }
+
         // 1b. Planned curbside passenger boarding/alighting stop (strictly lane 0 and curb-aligned)
         let loadingPassengers = false;
+        if (
+          this.people &&
+          v.plannedStopS < 0 &&
+          !v.stopCompletedOnEdge &&
+          v.id % 10 === this.tick % 10
+        )
+          this.planRiderStop(v, edge, this.people, false);
         if (v.plannedStopS > 0 && v.lane !== 0) {
           v.plannedStopS = -1;
           v.stopDwellTicks = 0;
@@ -3603,12 +3992,18 @@ export class TrafficSimulation {
           const distToCurbStop = v.plannedStopS - v.s;
           if (distToCurbStop <= 2.5 && v.speed < 0.8) {
             loadingPassengers = true;
+            if (this.people && v.boarding < 0) this.beginCurbStop(v, this.people);
             bestAcc = -v.profile.bComf;
             hardMaxS = Math.min(hardMaxS, Math.max(v.s, v.plannedStopS));
             v.stopDwellTicks -= 1;
             if (v.stopDwellTicks <= 0) {
               v.stopCompletedOnEdge = true;
               v.plannedStopS = -1;
+              if (this.people && v.boarding > 0) {
+                this.people.finishBoarding(v.id);
+                v.passengers += v.boarding;
+                v.boarding = 0;
+              }
               loadingPassengers = false;
             }
           } else if (distToCurbStop > 0 && distToCurbStop < 32) {
@@ -3643,6 +4038,7 @@ export class TrafficSimulation {
 
           if (chosenMovement) {
             const node = this.nodes[edge.toNodeIdx];
+            const peopleAhead = peopleStopM < Infinity;
             signalAllowed =
               node?.control === "signal"
                 ? this.signals.isMovementGreen(edge.toNodeIdx, chosenMovement.data.id)
@@ -3651,14 +4047,16 @@ export class TrafficSimulation {
             if (!signalAllowed) {
               waitingAtSignal = true;
             } else {
-              boxBlocked = !this.isJunctionBoxClear(
-                chosenMovement,
-                v,
-                halfW,
-                edgeLaneSpans,
-                activeMovementsByNode,
-                0,
-              );
+              boxBlocked =
+                peopleAhead ||
+                !this.isJunctionBoxClear(
+                  chosenMovement,
+                  v,
+                  halfW,
+                  edgeLaneSpans,
+                  activeMovementsByNode,
+                  0,
+                );
               const sameMovSpans = movementSpans.get(chosenMovement.index);
               tailInMov =
                 sameMovSpans && sameMovSpans.length > 0
@@ -3787,6 +4185,7 @@ export class TrafficSimulation {
         if (bestAcc < -0.8) flags |= VehicleStateFlags.Braking;
         if (waitingAtSignal && edge.stopLineS - v.s < 18)
           flags |= VehicleStateFlags.WaitingAtSignal;
+        if (peopleStopM < Infinity) flags |= VehicleStateFlags.YieldingToPeople;
         if (v.rerouteCount > 0) flags |= VehicleStateFlags.Rerouted;
         if (loadingPassengers) {
           flags |=
@@ -4147,7 +4546,9 @@ export class TrafficSimulation {
           rawUsable < 20
             ? Math.min(rawUsable - 0.15, idmBodyRoom)
             : Math.min(rawUsable * 0.85, idmBodyRoom + 0.4);
-        if (tailOnExit.backS - toEdge.entryOffsetS < neededClearance) {
+        const crosswalkM = this.exitCrosswalkM[toEdge.index] ?? 0;
+        const keepFree = rawUsable - crosswalkM > 20 ? crosswalkM : 0;
+        if (tailOnExit.backS - toEdge.entryOffsetS - keepFree < neededClearance) {
           return false;
         }
       }
@@ -4354,6 +4755,52 @@ export class TrafficSimulation {
     }
   }
 
+  /** Crosswalks and stop lines exactly where this run uses them. */
+  getStreetPaint(): StreetPaint {
+    const crosswalks = this.walkSites.filter((s) => s.marked);
+    const stops = new Set<number>();
+    for (const s of crosswalks) {
+      if (s.nodeIdx < 0) continue;
+      for (const i of [s.edgeIdx, s.reverseEdgeIdx]) {
+        if (this.edges[i]?.toNodeIdx === s.nodeIdx) stops.add(i);
+      }
+    }
+    for (const e of this.edges) {
+      if (this.nodes[e.toNodeIdx]?.control === "signal") stops.add(e.index);
+    }
+    const pose: SampledPose = { x: 0, y: 0, ux: 1, uy: 0 };
+    return {
+      crosswalks: crosswalks.map(({ ax, ay, bx, by, halfDepthM, markedSource }) => ({
+        ax,
+        ay,
+        bx,
+        by,
+        halfDepthM,
+        source: markedSource ?? "estimated",
+      })),
+      stopLines: [...stops].flatMap((i) => {
+        const edge = this.edges[i];
+        if (!edge) return [];
+        const d = edge.data;
+        const widthM = d.lanes * d.laneWidthM;
+        samplePolylinePose(
+          d.points,
+          d.segLengths,
+          d.segUnits,
+          edge.stopLineS + 0.2,
+          d.oneway ? 0 : widthM / 2,
+          pose,
+        );
+        return [{ x: pose.x, y: pose.y, ux: pose.ux, uy: pose.uy, widthM }];
+      }),
+    };
+  }
+
+  /** Seven values per person, laid out as in `PEDESTRIAN_BUFFER_STRIDE`. */
+  packPedestrianBuffer(): Float32Array {
+    return this.people?.pack() ?? new Float32Array(0);
+  }
+
   packVehicleBuffer(): Float32Array {
     const count = this.vehicles.length;
     const buf = new Float32Array(count * VEHICLE_BUFFER_STRIDE);
@@ -4531,6 +4978,10 @@ export class TrafficSimulation {
       h = fnvMixFloat64(h, obs.s);
       h = fnvMixFloat64(h, obs.lateralOffsetM);
     }
+    if (this.people) {
+      h = fnvMixInt(h, this.passengerRng.getState());
+      for (const x of this.people.hashValues()) h = fnvMixFloat64(h, x);
+    }
 
     const sorted = [...this.vehicles].sort((a, b) => a.id - b.id);
     for (let i = 0; i < sorted.length; i++) {
@@ -4563,6 +5014,8 @@ export class TrafficSimulation {
       h = fnvMixInt(h, v.wrongLaneWaitTicks);
       h = fnvMixInt(h, v.totalWaitTicks);
       h = fnvMixInt(h, v.rerouteCount);
+      h = fnvMixInt(h, v.passengers);
+      h = fnvMixInt(h, v.boarding);
       h = fnvMixInt(h, v.trail.length);
       for (let ti = 0; ti < v.trail.length; ti++) {
         const seg = v.trail[ti];
@@ -4662,6 +5115,7 @@ export class TrafficSimulation {
       parkedObstacleCount: this.curbObstacles.length,
       loadingCount,
       filteringCount,
+      pedestrians: this.people?.getMetrics() ?? null,
     };
   }
 
@@ -4683,6 +5137,8 @@ export class TrafficSimulation {
         statusLabel = "Side-filtering";
       } else if ((v.stateFlags & VehicleStateFlags.WaitingAtSignal) !== 0) {
         statusLabel = "Waiting at signal";
+      } else if ((v.stateFlags & VehicleStateFlags.YieldingToPeople) !== 0) {
+        statusLabel = "Letting people cross";
       } else if (v.location === "movement") {
         statusLabel = "Crossing junction";
       } else if (v.speed < 0.5) {
@@ -4714,6 +5170,7 @@ export class TrafficSimulation {
    * Independent invariant verification:
    * - Exact conservation (spawned === active + arrived + abandoned)
    * - Zero red-light runs (no edge vehicle past stopLineS; every last-tick crossing green + legal lane)
+   * - Nobody on foot touched by any vehicle
    * - Zero 2D (longitudinal AND lateral band) overlaps across all vehicles & curb obstacles
    * - Zero simultaneous conflicting junction movements (head or trail)
    */
@@ -4887,6 +5344,27 @@ export class TrafficSimulation {
         cellMinY: 0,
         cellMaxY: -1,
       });
+    }
+
+    for (const p of this.people?.people ?? []) {
+      const near = verifyCells.get(
+        spatialCellKey(Math.floor(p.x / SPATIAL_CELL_M), Math.floor(p.y / SPATIAL_CELL_M)),
+      );
+      for (const e of near ?? []) {
+        const dx = p.x - e.x;
+        const dy = p.y - e.y;
+        const along = Math.max(0, Math.abs(dx * e.ux + dy * e.uy) - e.halfL);
+        const across = Math.max(0, Math.abs(dy * e.ux - dx * e.uy) - e.halfW);
+        const gap = Math.sqrt(along * along + across * across);
+        if (gap >= PERSON_BODY_M) continue;
+        violations.push({
+          kind: "pedestrian_hit",
+          detail: `Person ${p.id} (state ${p.state}) is ${gap.toFixed(2)} m from ${e.vehicleId > 0 ? `vehicle ${e.vehicleId}` : `parked vehicle ${e.obstacleId}`} at ${p.x.toFixed(1)}, ${p.y.toFixed(1)}`,
+        });
+      }
+    }
+    if (this.people && !this.people.isConserved()) {
+      violations.push({ kind: "conservation", detail: "Someone on foot appeared or vanished" });
     }
 
     const reportedPairs = new Set<string>();

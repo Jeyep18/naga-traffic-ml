@@ -100,6 +100,7 @@ function TimeOfDayMenu() {
 
 function TrafficMenu() {
   const metrics = useAppStore((s) => s.simMetrics);
+  const people = metrics?.pedestrians;
   const maxVehicles = useAppStore((s) => s.maxVehicles);
   const rate = useAppStore((s) => s.spawnRatePerMin);
   const setRate = useAppStore((s) => s.setSpawnRatePerMin);
@@ -162,6 +163,19 @@ function TrafficMenu() {
           {metrics?.loadingCount ?? 0} loading passengers, {metrics?.filteringCount ?? 0} passing
           between lanes, {metrics?.parkedObstacleCount ?? 0} parked at the curb.
         </p>
+        {people && (
+          <>
+            <MenuHeading>People on foot</MenuHeading>
+            <dl>
+              <Fact label="Outside now">{people.people}</Fact>
+              <Fact label="Crossing a road">{people.crossing}</Fact>
+              <Fact label="Average wait to cross">{people.avgCrossingWaitSec.toFixed(1)} s</Fact>
+              <Fact label="Waiting for a ride">{people.waitingForRide}</Fact>
+              <Fact label="Picked up">{people.totalPickedUp}</Fact>
+              <Fact label="Gave up waiting">{people.totalGaveUp}</Fact>
+            </dl>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );
