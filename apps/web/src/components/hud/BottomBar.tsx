@@ -10,10 +10,14 @@ import {
   TimerReset,
 } from "lucide-react";
 
-import { SIGNAL_CONTROL_HINTS, SIGNAL_CONTROL_LABELS } from "@/components/hud/labels";
+import { MetricRow, RuleNote } from "@/components/hud/explain";
+import { SIGNAL_CONTROL_LABELS } from "@/components/hud/labels";
 import { Bar, Choice, Fact, MenuHeading, SwitchRow } from "@/components/hud/parts";
+import { useGuideRing } from "@/components/hud/Tutorial";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { readSpeed, readStopped } from "@/guide/metricGuide";
+import { JEEPNEY_GUIDE, PARKING_GUIDE, SIGNAL_CONTROL_GUIDE } from "@/guide/ruleGuide";
 import { cn } from "@/lib/utils";
 import { deriveSignalControlFromEdits, SIM_SPEEDS, useAppStore } from "@/store/useAppStore";
 
@@ -109,14 +113,18 @@ function TrafficMenu() {
   const normal = useAppStore((s) => TIME_OF_DAY_PROFILES[s.timeOfDay].defaultSpawnRatePerMin);
   const light = Math.round(normal * 0.5);
   const active = metrics?.activeCount ?? 0;
+  const speedKph = (metrics?.avgSpeedMps ?? 0) * 3.6;
+  const stopped = metrics?.stoppedCount ?? 0;
+  const syncTutorial = useAppStore((s) => s.syncTutorial);
+  const ring = useGuideRing("traffic_menu");
 
   return (
-    <Popover>
+    <Popover onOpenChange={(open) => open && syncTutorial(true)}>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
           aria-label={`Traffic: ${active} vehicles on the road`}
-          className="min-h-11 min-w-11 px-2 tabular-nums sm:px-3"
+          className={cn("min-h-11 min-w-11 px-2 tabular-nums sm:px-3", ring)}
         >
           <ChartNoAxesColumn aria-hidden="true" />
           <span className="hidden sm:inline">{active} vehicles</span>
@@ -139,18 +147,27 @@ function TrafficMenu() {
             { value: -1, label: "Fill", title: `Fill the roads up to ${maxVehicles} vehicles` },
           ]}
         />
-        <dl>
-          <Fact label="On the road">
-            {active} of {maxVehicles}
-          </Fact>
+        <p className="text-xs text-pretty text-muted-foreground">
+          How many vehicles start a trip each minute, now {rate}. Click a number below to see what
+          it means.
+        </p>
+        <div>
+          <MetricRow metric="avgSpeed" {...(active > 0 && { reading: readSpeed(speedKph) })}>
+            {speedKph.toFixed(1)} km/h
+          </MetricRow>
+          <MetricRow
+            metric="stopped"
+            {...(active > 0 && { reading: readStopped(stopped, active) })}
+          >
+            {stopped} of {active}
+          </MetricRow>
+          <MetricRow metric="timeOnRoad">{(metrics?.avgTimeOnRoadSec ?? 0).toFixed(0)} s</MetricRow>
+          <MetricRow metric="tripsFinished">{metrics?.totalArrived ?? 0}</MetricRow>
           {(metrics?.queuedDemand ?? 0) > 0 && (
-            <Fact label="Waiting to enter">{metrics?.queuedDemand}</Fact>
+            <MetricRow metric="waitingToEnter">{metrics?.queuedDemand}</MetricRow>
           )}
-          <Fact label="Average speed">{((metrics?.avgSpeedMps ?? 0) * 3.6).toFixed(1)} km/h</Fact>
-          <Fact label="Stopped now">{metrics?.stoppedCount ?? 0}</Fact>
-          <Fact label="Trips finished">{metrics?.totalArrived ?? 0}</Fact>
-          <Fact label="Towed after blocking 60 s">{metrics?.totalTowed ?? 0}</Fact>
-        </dl>
+          <MetricRow metric="towed">{metrics?.totalTowed ?? 0}</MetricRow>
+        </div>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
           {FLEET.map(([key, label]) => (
             <div key={key} className="flex justify-between gap-2">
@@ -160,8 +177,9 @@ function TrafficMenu() {
           ))}
         </dl>
         <p className="text-xs tabular-nums text-muted-foreground">
-          {metrics?.loadingCount ?? 0} loading passengers, {metrics?.filteringCount ?? 0} passing
-          between lanes, {metrics?.parkedObstacleCount ?? 0} parked at the curb.
+          Up to {maxVehicles} fit at once. {metrics?.loadingCount ?? 0} loading passengers,{" "}
+          {metrics?.filteringCount ?? 0} passing between lanes, {metrics?.parkedObstacleCount ?? 0}{" "}
+          parked at the curb.
         </p>
         {people && (
           <>
@@ -169,11 +187,13 @@ function TrafficMenu() {
             <dl>
               <Fact label="Outside now">{people.people}</Fact>
               <Fact label="Crossing a road">{people.crossing}</Fact>
-              <Fact label="Average wait to cross">{people.avgCrossingWaitSec.toFixed(1)} s</Fact>
               <Fact label="Waiting for a ride">{people.waitingForRide}</Fact>
               <Fact label="Picked up">{people.totalPickedUp}</Fact>
-              <Fact label="Gave up waiting">{people.totalGaveUp}</Fact>
             </dl>
+            <div>
+              <MetricRow metric="crossingWait">{people.avgCrossingWaitSec.toFixed(1)} s</MetricRow>
+              <MetricRow metric="gaveUp">{people.totalGaveUp}</MetricRow>
+            </div>
           </>
         )}
       </PopoverContent>
@@ -189,6 +209,7 @@ function RulesMenu() {
   const curbParking = useAppStore((s) => s.enableCurbParking);
   const setCurbParking = useAppStore((s) => s.setEnableCurbParking);
   const control = deriveSignalControlFromEdits(edits);
+  const ring = useGuideRing("lights");
 
   return (
     <Popover>
@@ -196,7 +217,7 @@ function RulesMenu() {
         <Button
           variant="ghost"
           aria-label="Traffic rules"
-          className="min-h-11 min-w-11 px-2 sm:px-3"
+          className={cn("min-h-11 min-w-11 px-2 sm:px-3", ring)}
         >
           <SlidersHorizontal aria-hidden="true" />
           <span className="hidden sm:inline">Rules</span>
@@ -214,12 +235,15 @@ function RulesMenu() {
             label: SIGNAL_CONTROL_LABELS[v],
           }))}
         />
-        <p id="signal-control-hint" className="text-xs text-pretty text-muted-foreground">
-          {SIGNAL_CONTROL_HINTS[control]}
-        </p>
+        <RuleNote
+          id="signal-control-hint"
+          about={SIGNAL_CONTROL_LABELS[control]}
+          guide={SIGNAL_CONTROL_GUIDE[control]}
+        />
         <MenuHeading>Jeepneys may stop</MenuHeading>
         <Choice
           label="Where jeepneys may stop"
+          describedBy="jeepney-hint"
           value={jeepneys}
           onChange={setJeepneys}
           options={[
@@ -227,11 +251,19 @@ function RulesMenu() {
             { value: "marked_stops_only", label: "Marked stops only" },
           ]}
         />
-        <SwitchRow
-          label="Cars parked at the curb"
-          checked={curbParking}
-          onChange={setCurbParking}
+        <RuleNote
+          id="jeepney-hint"
+          about={jeepneys === "anywhere" ? "Anywhere" : "Marked stops"}
+          guide={JEEPNEY_GUIDE[jeepneys]}
         />
+        <div>
+          <SwitchRow
+            label="Cars parked at the curb"
+            checked={curbParking}
+            onChange={setCurbParking}
+          />
+          <RuleNote about="Curb parking" guide={PARKING_GUIDE} />
+        </div>
         <p className="text-xs text-pretty text-muted-foreground">
           To close a road or change one traffic light, click it on the map.
         </p>

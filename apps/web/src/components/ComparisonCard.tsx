@@ -1,12 +1,14 @@
-import type { SimMetrics } from "@naga/sim-core";
 import { ArrowDownRight, ArrowUpRight, Minus, TimerReset } from "lucide-react";
 
+import { Disclosure } from "@/components/hud/explain";
+import { useGuideRing } from "@/components/hud/Tutorial";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { describeResult, METRIC_GUIDE, type MetricId, readResult } from "@/guide/metricGuide";
+import { cn } from "@/lib/utils";
 import type { BaselineComparisonSnapshot, ComparisonSeriesPoint } from "@/worker/simProtocol";
 
 interface ComparisonCardProps {
-  metrics: SimMetrics | null;
   comparison: BaselineComparisonSnapshot | null;
   editCount: number;
   onReplayFromStart: () => void;
@@ -16,11 +18,14 @@ function DeltaIndicator({
   delta,
   unit,
   higherIsBetter,
+  isClear,
   decimals = 1,
 }: {
   delta: number;
   unit: string;
   higherIsBetter: boolean;
+  /** False while the overall result is still within luck; the change then gets no color. */
+  isClear: boolean;
   decimals?: number;
 }) {
   const abs = Math.abs(delta);
@@ -36,6 +41,9 @@ function DeltaIndicator({
   const improved = higherIsBetter ? delta > 0 : delta < 0;
   const sign = delta > 0 ? "+" : "-";
   const formatted = `${sign}${abs.toFixed(decimals)}${unit}`;
+  if (!isClear) {
+    return <span className="text-xs text-muted-foreground tabular-nums">{formatted}</span>;
+  }
 
   return (
     <span
@@ -183,55 +191,48 @@ function SpeedTrendChart({ series }: { series: readonly ComparisonSeriesPoint[] 
   );
 }
 
-export function ComparisonCard({
-  metrics,
-  comparison,
-  editCount,
-  onReplayFromStart,
-}: ComparisonCardProps) {
+const EXPLAINED: readonly MetricId[] = ["timeOnRoad", "tripsFinished", "avgSpeed", "stopped"];
+
+export function ComparisonCard({ comparison, editCount, onReplayFromStart }: ComparisonCardProps) {
+  const ring = useGuideRing("replay_road", "replay_lights");
   if (editCount === 0) return null;
 
-  const base = comparison?.baselineSample ?? null;
-  const ready = Boolean(comparison?.baselineReady && base && metrics);
-
-  const curSpeedKph = metrics ? metrics.avgSpeedMps * 3.6 : 0;
-  const baseSpeedKph = base ? base.avgSpeedMps * 3.6 : 0;
-  const hasTravel = Boolean(metrics && base && metrics.totalArrived > 0 && base.totalArrived > 0);
+  const before = comparison?.baselineSample;
+  const after = comparison?.editedSample;
+  const result = before && after ? readResult(after, before) : null;
+  const isClear = result?.verdict === "better" || result?.verdict === "worse";
 
   const rows =
-    ready && metrics && base
+    before && after
       ? [
           {
-            label: "Average speed",
-            before: `${baseSpeedKph.toFixed(1)} km/h`,
-            after: `${curSpeedKph.toFixed(1)} km/h`,
-            delta: curSpeedKph - baseSpeedKph,
+            metric: "timeOnRoad" as const,
+            before: before.avgTimeOnRoadSec,
+            after: after.avgTimeOnRoadSec,
+            unit: " s",
+            higherIsBetter: false,
+          },
+          {
+            metric: "tripsFinished" as const,
+            before: before.totalArrived,
+            after: after.totalArrived,
+            unit: "",
+            higherIsBetter: true,
+          },
+          {
+            metric: "avgSpeed" as const,
+            before: before.avgSpeedMps * 3.6,
+            after: after.avgSpeedMps * 3.6,
+            unit: " km/h",
             higherIsBetter: true,
             decimals: 1,
           },
           {
-            label: "Average trip",
-            before: hasTravel ? `${base.avgTravelTimeSec.toFixed(0)} s` : "",
-            after: hasTravel ? `${metrics.avgTravelTimeSec.toFixed(0)} s` : "",
-            delta: hasTravel ? metrics.avgTravelTimeSec - base.avgTravelTimeSec : null,
+            metric: "stopped" as const,
+            before: before.stoppedCount,
+            after: after.stoppedCount,
+            unit: "",
             higherIsBetter: false,
-            decimals: 1,
-          },
-          {
-            label: "Stopped now",
-            before: String(base.stoppedCount),
-            after: String(metrics.stoppedCount),
-            delta: metrics.stoppedCount - base.stoppedCount,
-            higherIsBetter: false,
-            decimals: 0,
-          },
-          {
-            label: "Trips finished",
-            before: String(base.totalArrived),
-            after: String(metrics.totalArrived),
-            delta: metrics.totalArrived - base.totalArrived,
-            higherIsBetter: true,
-            decimals: 0,
           },
         ]
       : null;
@@ -244,7 +245,7 @@ export function ComparisonCard({
         </p>
       )}
 
-      {!rows ? (
+      {!rows || !before || !after ? (
         <div role="status" className="flex flex-col gap-2">
           <span className="text-sm text-muted-foreground">
             Running the same traffic without your changes
@@ -254,6 +255,9 @@ export function ComparisonCard({
         </div>
       ) : (
         <>
+          {result && !comparison.editedMidRun && (
+            <p className="text-sm font-medium text-pretty">{describeResult(result)}</p>
+          )}
           <table className="w-full text-sm tabular-nums">
             <thead className="text-xs text-muted-foreground">
               <tr>
@@ -265,42 +269,66 @@ export function ComparisonCard({
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.label} className="border-t border-border/60 align-top">
-                  <th className="py-1.5 text-left font-normal text-muted-foreground">{r.label}</th>
-                  <td className="py-1.5 pl-2 text-right">{r.before || "None yet"}</td>
-                  <td className="py-1.5 pl-2 text-right font-medium">
-                    {r.after || "None yet"}
-                    {r.delta !== null && (
+              {rows.map((r) => {
+                const { decimals = 0 } = r;
+                return (
+                  <tr key={r.metric} className="border-t border-border/60 align-top">
+                    <th className="py-1.5 text-left font-normal text-muted-foreground">
+                      {METRIC_GUIDE[r.metric].label}
+                    </th>
+                    <td className="py-1.5 pl-2 text-right">
+                      {r.before.toFixed(decimals)}
+                      {r.unit}
+                    </td>
+                    <td className="py-1.5 pl-2 text-right font-medium">
+                      {r.after.toFixed(decimals)}
+                      {r.unit}
                       <span className="block">
                         <DeltaIndicator
-                          delta={r.delta}
+                          delta={r.after - r.before}
                           unit=""
                           higherIsBetter={r.higherIsBetter}
-                          decimals={r.decimals}
+                          isClear={isClear && !comparison.editedMidRun}
+                          decimals={decimals}
                         />
                       </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
-          {metrics &&
-            base &&
-            (metrics.totalAbandoned > 0 || metrics.totalTowed + base.totalTowed > 0) && (
-              <p className="text-xs tabular-nums text-muted-foreground">
-                {metrics.totalAbandoned > 0 &&
-                  `${metrics.totalAbandoned} trips cut short by closures. `}
-                {metrics.totalTowed + base.totalTowed > 0 &&
-                  `Towed: ${metrics.totalTowed}, before ${base.totalTowed}.`}
-              </p>
-            )}
-          {comparison && <SpeedTrendChart series={comparison.series} />}
+          {(after.totalAbandoned > 0 || after.totalTowed + before.totalTowed > 0) && (
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {after.totalAbandoned > 0 && `${after.totalAbandoned} trips cut short by closures. `}
+              {after.totalTowed + before.totalTowed > 0 &&
+                `Towed: ${after.totalTowed}, before ${before.totalTowed}.`}
+            </p>
+          )}
+          <SpeedTrendChart series={comparison.series} />
+          <Disclosure label="How to read these numbers">
+            <dl className="flex flex-col gap-2 text-xs text-pretty">
+              <div>
+                <dt className="font-semibold">Before and After</dt>
+                <dd className="text-muted-foreground">
+                  The same drivers and trips at the same time on the clock, without and with your
+                  changes. Small differences can be luck, so they get no color.
+                </dd>
+              </div>
+              {EXPLAINED.map((id) => (
+                <div key={id}>
+                  <dt className="font-semibold">{METRIC_GUIDE[id].label}</dt>
+                  <dd className="text-muted-foreground">
+                    {METRIC_GUIDE[id].what} {METRIC_GUIDE[id].read}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </Disclosure>
         </>
       )}
 
-      <Button onClick={onReplayFromStart} className="min-h-11 w-full">
+      <Button onClick={onReplayFromStart} className={cn("min-h-11 w-full", ring)}>
         <TimerReset aria-hidden="true" />
         Replay from 00:00
       </Button>

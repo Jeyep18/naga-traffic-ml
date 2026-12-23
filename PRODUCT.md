@@ -11,7 +11,7 @@ product
 
 ## Product purpose
 
-Watch traffic on Naga's real street layout, change a road or a traffic light, and see what happens. Later milestones add people on foot, plain explanations of every rule and number, and guided tours of the worst junctions with fixes the AI found in the simulator. It is a learning sandbox, not a forecast of real traffic.
+Watch traffic on Naga's real street layout, change a road or a traffic light, and see what happens. It explains every rule and number in plain words and teaches newcomers with a hands-on tutorial. A later milestone adds guided tours of the worst junctions with fixes the AI found in the simulator. It is a learning sandbox, not a forecast of real traffic.
 
 ## Brand and tone
 

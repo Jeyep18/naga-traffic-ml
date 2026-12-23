@@ -121,7 +121,7 @@ function SettingsMenu({
   const quality = useAppStore((s) => s.quality);
   const setQuality = useAppStore((s) => s.setQuality);
   const fps = useAppStore((s) => s.fps);
-  const reopenTour = useAppStore((s) => s.reopenTour);
+  const openTutorial = useAppStore((s) => s.openTutorial);
   const { stats } = bundle.network;
   return (
     <Popover>
@@ -172,8 +172,8 @@ function SettingsMenu({
           ))}
         </dl>
         <PopoverClose asChild>
-          <Button variant="outline" onClick={reopenTour} className="min-h-11">
-            Show the quick tour
+          <Button variant="outline" onClick={openTutorial} className="min-h-11">
+            Start the tutorial
           </Button>
         </PopoverClose>
         <MenuHeading>About the map</MenuHeading>

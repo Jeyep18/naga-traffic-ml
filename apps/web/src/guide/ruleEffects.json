@@ -1,0 +1,322 @@
+{
+  "minutes": 20,
+  "city": {
+    "longest_queue": {
+      "runs": 24,
+      "timeOnRoadPct": -9.2,
+      "plusMinusPct": 0.8,
+      "betterRuns": 24,
+      "timeOnRoadSec": {
+        "before": 243.2,
+        "after": 220.9
+      },
+      "longestRedSec": {
+        "before": 70.9,
+        "after": 53.3
+      },
+      "crossWaitSec": {
+        "before": 2.1,
+        "after": 1.4
+      },
+      "gaveUp": {
+        "before": 55.3,
+        "after": 56.8
+      },
+      "pickedUp": {
+        "before": 70.7,
+        "after": 68.6
+      },
+      "abandoned": {
+        "before": 0,
+        "after": 0
+      }
+    },
+    "ai": {
+      "runs": 24,
+      "timeOnRoadPct": -10.1,
+      "plusMinusPct": 1.1,
+      "betterRuns": 24,
+      "timeOnRoadSec": {
+        "before": 243.2,
+        "after": 218.6
+      },
+      "longestRedSec": {
+        "before": 70.9,
+        "after": 59
+      },
+      "crossWaitSec": {
+        "before": 2.1,
+        "after": 1.5
+      },
+      "gaveUp": {
+        "before": 55.3,
+        "after": 56.5
+      },
+      "pickedUp": {
+        "before": 70.7,
+        "after": 68.2
+      },
+      "abandoned": {
+        "before": 0,
+        "after": 0
+      }
+    },
+    "marked_stops_only": {
+      "runs": 24,
+      "timeOnRoadPct": -0.4,
+      "plusMinusPct": 1.1,
+      "betterRuns": 17,
+      "timeOnRoadSec": {
+        "before": 243.2,
+        "after": 242.1
+      },
+      "longestRedSec": {
+        "before": 70.9,
+        "after": 71
+      },
+      "crossWaitSec": {
+        "before": 2.1,
+        "after": 2.2
+      },
+      "gaveUp": {
+        "before": 55.3,
+        "after": 46.3
+      },
+      "pickedUp": {
+        "before": 70.7,
+        "after": 60.9
+      },
+      "abandoned": {
+        "before": 0,
+        "after": 0
+      }
+    },
+    "no_curb_parking": {
+      "runs": 24,
+      "timeOnRoadPct": 0.4,
+      "plusMinusPct": 0.7,
+      "betterRuns": 11,
+      "timeOnRoadSec": {
+        "before": 243.2,
+        "after": 244.3
+      },
+      "longestRedSec": {
+        "before": 70.9,
+        "after": 70.9
+      },
+      "crossWaitSec": {
+        "before": 2.1,
+        "after": 2.1
+      },
+      "gaveUp": {
+        "before": 55.3,
+        "after": 55.4
+      },
+      "pickedUp": {
+        "before": 70.7,
+        "after": 66.5
+      },
+      "abandoned": {
+        "before": 0,
+        "after": 0
+      }
+    }
+  },
+  "close": {
+    "runs": 32,
+    "timeOnRoadPct": 3.3,
+    "plusMinusPct": 1.3,
+    "betterRuns": 4,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 255.3
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.2
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 68.4
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 86.5
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
+  "green": {
+    "runs": 32,
+    "timeOnRoadPct": 0.9,
+    "plusMinusPct": 0.6,
+    "betterRuns": 9,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 249.3
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.2
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 68.3
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 88.4
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
+  "off": {
+    "runs": 32,
+    "timeOnRoadPct": -0.5,
+    "plusMinusPct": 0.5,
+    "betterRuns": 24,
+    "timeOnRoadSec": {
+      "before": 247.1,
+      "after": 245.9
+    },
+    "longestRedSec": {
+      "before": 71,
+      "after": 71
+    },
+    "crossWaitSec": {
+      "before": 2.2,
+      "after": 2.1
+    },
+    "gaveUp": {
+      "before": 66.5,
+      "after": 68
+    },
+    "pickedUp": {
+      "before": 94.5,
+      "after": 87.4
+    },
+    "abandoned": {
+      "before": 0,
+      "after": 0
+    }
+  },
+  "levels": {
+    "light": {
+      "byMinute": [
+        {
+          "minute": 3,
+          "speedKph": 23.6,
+          "stoppedPct": 12.8,
+          "tripSec": 87.2
+        },
+        {
+          "minute": 5,
+          "speedKph": 21.8,
+          "stoppedPct": 17.4,
+          "tripSec": 126.6
+        },
+        {
+          "minute": 10,
+          "speedKph": 21.5,
+          "stoppedPct": 17.4,
+          "tripSec": 206.5
+        },
+        {
+          "minute": 20,
+          "speedKph": 21.5,
+          "stoppedPct": 17.6,
+          "tripSec": 242.6
+        }
+      ],
+      "crossWaitSec": 2
+    },
+    "normal": {
+      "byMinute": [
+        {
+          "minute": 3,
+          "speedKph": 23.3,
+          "stoppedPct": 14.1,
+          "tripSec": 82.4
+        },
+        {
+          "minute": 5,
+          "speedKph": 21.4,
+          "stoppedPct": 17.4,
+          "tripSec": 129.1
+        },
+        {
+          "minute": 10,
+          "speedKph": 19.8,
+          "stoppedPct": 21.2,
+          "tripSec": 211.9
+        },
+        {
+          "minute": 20,
+          "speedKph": 18.7,
+          "stoppedPct": 23.5,
+          "tripSec": 268.5
+        }
+      ],
+      "crossWaitSec": 2.2
+    },
+    "heavy": {
+      "byMinute": [
+        {
+          "minute": 3,
+          "speedKph": 22.9,
+          "stoppedPct": 13.9,
+          "tripSec": 77.7
+        },
+        {
+          "minute": 5,
+          "speedKph": 20.1,
+          "stoppedPct": 19.3,
+          "tripSec": 127.7
+        },
+        {
+          "minute": 10,
+          "speedKph": 16.5,
+          "stoppedPct": 29.4,
+          "tripSec": 209.1
+        },
+        {
+          "minute": 20,
+          "speedKph": 11.9,
+          "stoppedPct": 44.1,
+          "tripSec": 296.4
+        }
+      ],
+      "crossWaitSec": 2.4
+    }
+  },
+  "luck": [
+    {
+      "minute": 3,
+      "pct": 0
+    },
+    {
+      "minute": 5,
+      "pct": 0
+    },
+    {
+      "minute": 10,
+      "pct": 0.6
+    },
+    {
+      "minute": 20,
+      "pct": 1.7
+    }
+  ]
+}

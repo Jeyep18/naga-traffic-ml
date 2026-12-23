@@ -1,7 +1,8 @@
 import { BottomBar } from "@/components/hud/BottomBar";
-import { Alerts, Tour, WalkPad } from "@/components/hud/Notices";
+import { Alerts, WalkPad } from "@/components/hud/Notices";
 import { SidePanel } from "@/components/hud/SidePanel";
 import { TopBar } from "@/components/hud/TopBar";
+import { Tutorial } from "@/components/hud/Tutorial";
 import type { DistrictBundle } from "@/data/schemas";
 
 interface HudOverlayProps {
@@ -20,7 +21,7 @@ export function HudOverlay({ bundle, renderedBuildings }: HudOverlayProps) {
       <div className="flex min-h-0 flex-1 flex-col-reverse justify-start gap-2 md:flex-row md:items-start md:justify-between">
         <SidePanel network={bundle.network} />
         <div className="flex flex-col items-start justify-between gap-2 md:order-first md:h-full">
-          <Tour />
+          <Tutorial />
           <WalkPad />
         </div>
       </div>

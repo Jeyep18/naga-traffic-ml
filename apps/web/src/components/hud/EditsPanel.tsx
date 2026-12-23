@@ -10,7 +10,6 @@ import { useAppStore } from "@/store/useAppStore";
 /** Before and after numbers plus the list of changes, shown once something has been changed. */
 export function EditsPanel({ edgeById }: { edgeById: ReadonlyMap<string, EdgeData> }) {
   const edits = useAppStore((s) => s.sandboxEdits);
-  const metrics = useAppStore((s) => s.simMetrics);
   const comparison = useAppStore((s) => s.baselineComparison);
   const replayFromStart = useAppStore((s) => s.replayFromStart);
   const removeEdit = useAppStore((s) => s.removeSandboxEditAt);
@@ -84,7 +83,6 @@ export function EditsPanel({ edgeById }: { edgeById: ReadonlyMap<string, EdgeDat
         })}
       </ul>
       <ComparisonCard
-        metrics={metrics}
         comparison={comparison}
         editCount={edits.length}
         onReplayFromStart={replayFromStart}

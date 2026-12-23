@@ -418,6 +418,11 @@ export interface SimMetrics {
   readonly stoppedCount: number;
   readonly avgSpeedMps: number;
   readonly avgTravelTimeSec: number;
+  /**
+   * Time on the road so far per vehicle that entered, finished or not. Unlike `avgTravelTimeSec`,
+   * it does not look better when a jam lets only the short trips finish.
+   */
+  readonly avgTimeOnRoadSec: number;
   readonly totalReroutes: number;
   readonly stateHash: number;
   readonly fleetCounts: FleetCounts;

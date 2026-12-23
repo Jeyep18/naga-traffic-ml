@@ -228,6 +228,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       stoppedCount: 40,
       avgSpeedMps: 5,
       avgTravelTimeSec: 30,
+      avgTimeOnRoadSec: 30,
       totalReroutes: 0,
       stateHash: 0,
       fleetCounts: { car: 200, motorcycle: 280, jeepney: 100, tricycle: 120, etrike: 70, bus: 30 },
@@ -511,6 +512,7 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
         stoppedCount: 15,
         avgSpeedMps: 6.5,
         avgTravelTimeSec: 24,
+        avgTimeOnRoadSec: 24,
         totalReroutes: 2,
         stateHash: 0,
         fleetCounts: { car: 30, motorcycle: 40, jeepney: 12, tricycle: 16, etrike: 10, bus: 2 },
@@ -525,10 +527,11 @@ describe("TrafficSnapshotInterpolator, Worker protocol, SignalAssembly & M2 smok
       comparison: {
         baselineReady: true,
         editedMidRun: false,
+        editedSample: null,
         baselineSample: {
           tick: 300,
           simTimeSec: 30,
-          avgTravelTimeSec: 28,
+          avgTimeOnRoadSec: 28,
           avgSpeedMps: 5.5,
           stoppedCount: 22,
           totalArrived: 8,

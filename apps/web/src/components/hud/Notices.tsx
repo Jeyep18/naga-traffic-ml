@@ -1,58 +1,7 @@
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/store/useAppStore";
-
-const TOUR_STEPS = [
-  {
-    title: "Watch the 7:30 AM rush",
-    body: "Drag to look around. Click any jeepney, bus, tricycle or car to follow it. Road colors show where traffic slows down.",
-  },
-  {
-    title: "Change a road or a traffic light",
-    body: "Click a road to close it or make it one-way. Click a traffic light to change its green times. Rules, in the bottom bar, change the whole city.",
-  },
-  {
-    title: "Compare before and after",
-    body: "Each change is compared with an unchanged copy of the same traffic. Undo any time with Ctrl+Z.",
-  },
-] as const;
-
-export function Tour() {
-  const step = useAppStore((s) => s.tourStep);
-  const next = useAppStore((s) => s.advanceTour);
-  const dismiss = useAppStore((s) => s.dismissTour);
-  const current = step === null ? undefined : TOUR_STEPS[step];
-  if (step === null || !current) return null;
-  return (
-    <section
-      aria-label="Quick tour"
-      className="panel-motion pointer-events-auto flex w-full max-w-xs flex-col gap-2 rounded-xl bg-card p-3 shadow-raised"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <p className="text-xs tabular-nums text-muted-foreground">
-            Step {step + 1} of {TOUR_STEPS.length}
-          </p>
-          <h2 className="text-sm font-semibold">{current.title}</h2>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={dismiss}
-          aria-label="Close the quick tour"
-          className="-mt-2 -mr-2 size-11"
-        >
-          <X aria-hidden="true" />
-        </Button>
-      </div>
-      <p className="text-sm text-pretty text-muted-foreground">{current.body}</p>
-      <Button onClick={next} className="min-h-11 self-end px-4">
-        {step >= TOUR_STEPS.length - 1 ? "Start exploring" : "Next"}
-      </Button>
-    </section>
-  );
-}
 
 export function Alerts() {
   const workerError = useAppStore((s) => s.workerError);

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "rolldown src/runner.ts --file dist/runner.mjs --format esm --platform node",
+    "build": "rolldown src/runner.ts --file dist/runner.mjs --format esm --platform node && rolldown src/measureRules.ts --file dist/measureRules.mjs --format esm --platform node",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

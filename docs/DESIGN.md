@@ -76,6 +76,7 @@ A smooth ramp that changes in both hue and lightness, so it does not rely on red
   - **Follow vehicle (M2+):** Click or tap a vehicle to track smoothly; drag orbits around the followed car, while `WASD`/Arrows, `Esc`, or tapping the `#Car` chip exits follow cleanly.
 - **Simulation playback (M2+):** Play/Pause (`Space`), speed selector (`0.5x`, `1x`, `2x`, `4x`, `8x`), and 1-click Reset to `t = 0`.
 - **Before/after comparison (M3+):** Live delta pills against cached Baseline A (same seed), dual-line average-speed chart (trip time is a run-long average, so it hides recent changes), and quick A/B toggle.
+- **Explanations (M8):** What a rule does is always visible under it. How it helps, what it costs and the measured result open on click. Every number in the traffic menu opens its own explanation. A rating always has a word next to its color. A before and after difference gets a color only when it is larger than luck.
 - **Motion discipline:** UI transitions use `transform` and `opacity` only, 150 to 250 ms ease-out, never `transition: all`. Keyboard-triggered mode switches apply immediately. Under `prefers-reduced-motion: reduce`, camera transitions snap, UI animations stop and the water stands still.
 
 ---
@@ -96,4 +97,4 @@ A smooth ramp that changes in both hue and lightness, so it does not rely on red
 2. **Error (map load / schema fail / broken share link):** Calm diagnostic card stating what failed, never a blank screen, with a "Retry" button (or "Load default Naga scenario" for a broken share link).
 3. **WebGL unavailable / context lost:** Clean explanatory fallback explaining WebGL is required and offering a reload button once hardware acceleration is enabled.
 4. **Slow phone detection:** Rolling FPS monitor checks after warm-up; if FPS stays `< 20` for 3 consecutive seconds in normal quality, show a non-blocking banner offering one-tap switch to Low-Quality Mode (DPR capped at `1.25`, shadows off, small buildings `< 60 m2` hidden).
-5. **First-run tour (M3+):** Compact 3-step dismissible overlay over the weekday 7:30 AM default jam scenario: (1) Orbit and inspect a jammed junction, (2) Edit Panganiban Drive or a traffic light, (3) Compare travel time and share your link.
+5. **Newcomer tutorial (M8):** A small card at the top left, never a full-screen overlay. People use the real controls, and the card moves on once they have. A pulsing ring marks the control it is about. It can be skipped, closed and replayed from **Settings**.

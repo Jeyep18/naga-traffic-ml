@@ -7,10 +7,19 @@ import {
 import { ArrowLeftRight, Ban, Car, Crosshair, Minus, Plus, X } from "lucide-react";
 
 import { SIGNAL_CONTROL_LABELS } from "@/components/hud/labels";
+import { Disclosure, RuleParts } from "@/components/hud/explain";
 import { Fact } from "@/components/hud/parts";
+import { useGuideRing } from "@/components/hud/Tutorial";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { EdgeData, NodeData } from "@/data/schemas";
+import {
+  CLOSE_ROAD_GUIDE,
+  GREEN_TIME_GUIDE,
+  ONE_WAY_GUIDE,
+  type RuleGuide,
+  SIGNAL_OFF_GUIDE,
+} from "@/guide/ruleGuide";
 import { cn } from "@/lib/utils";
 import type { SignalControlChoice } from "@/store/useAppStore";
 
@@ -31,6 +40,21 @@ function ProvenanceBadge({ source }: { source: "osm" | "estimated" }) {
     >
       Estimated
     </Badge>
+  );
+}
+
+/** Explains the buttons of a card in one place, so the card itself stays short. */
+function ActionNotes({ notes }: { notes: readonly (readonly [string, RuleGuide])[] }) {
+  return (
+    <Disclosure label="What do these changes do?">
+      {notes.map(([name, guide]) => (
+        <div key={name} className="mb-2 border-t border-border/60 pt-2">
+          <h3 className="text-sm font-semibold">{name}</h3>
+          <p className="mb-2 text-xs text-pretty text-muted-foreground">{guide.what}</p>
+          <RuleParts guide={guide} />
+        </div>
+      ))}
+    </Disclosure>
   );
 }
 
@@ -158,6 +182,9 @@ export function SelectedRoadCard({
   const busAllowed = isBusCorridorEdge(edge);
   const isEdited = isExplicitClosed || isClosedByReverseOneWay || isOneWayOverride;
   const effectiveOneWay = edge.oneway || isOneWayOverride;
+  const twoSided = !edge.oneway && reverseEdgeId !== null;
+  const closeLabel = twoSided ? "Close this side" : "Close road";
+  const ring = useGuideRing("close_road");
 
   return (
     <section aria-label="Selected road details" className="flex flex-col gap-3">
@@ -220,12 +247,12 @@ export function SelectedRoadCard({
             <Button
               variant={isExplicitClosed ? "default" : "outline"}
               onClick={onToggleClose}
-              className="min-h-11 w-full px-2.5 text-xs font-medium"
+              className={cn("min-h-11 w-full px-2.5 text-xs font-medium", ring)}
             >
               <Ban data-icon="inline-start" aria-hidden="true" />
-              {isExplicitClosed ? "Reopen road" : "Close road"}
+              {isExplicitClosed ? "Reopen" : closeLabel}
             </Button>
-            {!edge.oneway && reverseEdgeId !== null && (
+            {twoSided && (
               <Button
                 variant={isOneWayOverride ? "default" : "outline"}
                 onClick={onToggleOneWay}
@@ -237,6 +264,16 @@ export function SelectedRoadCard({
             )}
           </div>
         )}
+        <ActionNotes
+          notes={
+            twoSided
+              ? [
+                  [closeLabel, CLOSE_ROAD_GUIDE],
+                  ["Make one-way", ONE_WAY_GUIDE],
+                ]
+              : [[closeLabel, CLOSE_ROAD_GUIDE]]
+          }
+        />
       </div>
 
       <dl>
@@ -420,6 +457,12 @@ export function SelectedSignalCard({
         <Ban data-icon="inline-start" aria-hidden="true" />
         {isDisabled ? "Turn signal back on" : "Turn off signal (drivers yield)"}
       </Button>
+      <ActionNotes
+        notes={[
+          ["Green time", GREEN_TIME_GUIDE],
+          ["Turn off signal", SIGNAL_OFF_GUIDE],
+        ]}
+      />
     </section>
   );
 }

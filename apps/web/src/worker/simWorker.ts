@@ -62,8 +62,10 @@ let baselineCacheKey = "";
 let baselineSim: TrafficSimulation | null = null;
 let baselineCurrentTick = 0;
 let baselineSamples = new Map<number, BaselineComparisonSample>();
+let editedSample: BaselineComparisonSample | null = null;
 let comparisonSeries: ComparisonSeriesPoint[] = [];
 let lastSeriesBucketTick = -1;
+let liveTick = 0;
 
 function makeBaselineKey(cfg: BaseRunConfig): string {
   return `${cfg.seed}:${cfg.timeOfDay}:${cfg.maxVehicles}:${cfg.spawnRatePerMin}:${cfg.baseCurbParking ? 1 : 0}`;
@@ -74,7 +76,7 @@ function captureBaselineSample(targetSim: TrafficSimulation): BaselineComparison
   return {
     tick: m.tick,
     simTimeSec: m.simTimeSec,
-    avgTravelTimeSec: m.avgTravelTimeSec,
+    avgTimeOnRoadSec: m.avgTimeOnRoadSec,
     avgSpeedMps: m.avgSpeedMps,
     stoppedCount: m.stoppedCount,
     totalArrived: m.totalArrived,
@@ -165,18 +167,17 @@ function buildComparisonSnapshot(metrics: SimMetrics): BaselineComparisonSnapsho
   if (activeEdits.length === 0) return null;
 
   // Require at least one full 2.5 s bucket so tick-0 (0 vehicles, 0 km/h) never skews deltas or chart left edge
-  if (metrics.tick < BASELINE_SAMPLE_INTERVAL_TICKS) {
+  if (!editedSample) {
     return {
       baselineReady: false,
       baselineSample: null,
+      editedSample: null,
       series: [...comparisonSeries],
       editedMidRun,
     };
   }
 
-  const bucketTick =
-    Math.floor(metrics.tick / BASELINE_SAMPLE_INTERVAL_TICKS) * BASELINE_SAMPLE_INTERVAL_TICKS;
-  const sample = baselineSamples.get(bucketTick) ?? null;
+  const sample = baselineSamples.get(editedSample.tick) ?? null;
 
   const seriesBucket = Math.floor(metrics.tick / SERIES_INTERVAL_TICKS) * SERIES_INTERVAL_TICKS;
   if (sample && seriesBucket >= SERIES_INTERVAL_TICKS && seriesBucket > lastSeriesBucketTick) {
@@ -196,6 +197,7 @@ function buildComparisonSnapshot(metrics: SimMetrics): BaselineComparisonSnapsho
   return {
     baselineReady: sample !== null,
     baselineSample: sample,
+    editedSample,
     series: [...comparisonSeries],
     editedMidRun,
   };
@@ -277,6 +279,13 @@ function emitSnapshot(
   }
 }
 
+/** Both runs are sampled at the same ticks, so growing numbers are compared at the same time. */
+function stepLiveSim(live: TrafficSimulation): void {
+  live.step();
+  liveTick += 1;
+  if (liveTick % BASELINE_SAMPLE_INTERVAL_TICKS === 0) editedSample = captureBaselineSample(live);
+}
+
 function stepLoop(): void {
   if (!sim) {
     lastWallMs = Date.now();
@@ -304,7 +313,7 @@ function stepLoop(): void {
 
   let steps = 0;
   while (accumSimSec >= sim.dtSec && steps < MAX_STEPS_PER_CYCLE) {
-    sim.step();
+    stepLiveSim(sim);
     accumSimSec -= sim.dtSec;
     steps += 1;
   }
@@ -352,6 +361,8 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
         };
         activeEdits = msg.edits;
         editedMidRun = false;
+        liveTick = 0;
+        editedSample = null;
         invalidateBaselineCache();
 
         sim = new TrafficSimulation(msg.network, {
@@ -376,7 +387,7 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
 
         const warmup = Math.max(0, Math.min(400, Math.floor(msg.warmupTicks)));
         for (let i = 0; i < warmup; i++) {
-          sim.step();
+          stepLiveSim(sim);
         }
         lastWallMs = Date.now();
         lastMetricsMs = 0;
@@ -458,6 +469,8 @@ workerSelf.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
         }
         activeEdits = msg.edits;
         editedMidRun = false;
+        liveTick = 0;
+        editedSample = null;
 
         sim = new TrafficSimulation(cachedNetwork, {
           seed: msg.seed,

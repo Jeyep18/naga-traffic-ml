@@ -9,13 +9,6 @@ export const SIGNAL_CONTROL_LABELS: Readonly<Record<SignalControlChoice, string>
   ai: "AI",
 };
 
-/** Claims match the final test in docs/decisions/0002-m5-signal-control.md. */
-export const SIGNAL_CONTROL_HINTS: Readonly<Record<SignalControlChoice, string>> = {
-  fixed: "Each light runs its set green times.",
-  longest_queue: "Every 5 s, each light serves the side with the most waiting vehicles.",
-  ai: "Trained in this simulator. In our tests it cut time on the road by 13% compared with Fixed, about level with Longest queue. Some drivers wait longer. Not a forecast for real Naga traffic.",
-};
-
 function formatEdgeName(edgeId: string, edgeById: ReadonlyMap<string, EdgeData>): string {
   const name = edgeById.get(edgeId)?.name;
   return name && name.trim().length > 0 ? name : `Unnamed street (${edgeId})`;

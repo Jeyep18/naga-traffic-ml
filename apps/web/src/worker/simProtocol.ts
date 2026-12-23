@@ -15,7 +15,7 @@ export type SimSpeed = 0.5 | 1 | 2 | 4 | 8;
 export interface BaselineComparisonSample {
   readonly tick: number;
   readonly simTimeSec: number;
-  readonly avgTravelTimeSec: number;
+  readonly avgTimeOnRoadSec: number;
   readonly avgSpeedMps: number;
   readonly stoppedCount: number;
   readonly totalArrived: number;
@@ -35,6 +35,8 @@ export interface ComparisonSeriesPoint {
 export interface BaselineComparisonSnapshot {
   readonly baselineReady: boolean;
   readonly baselineSample: BaselineComparisonSample | null;
+  /** The live run at the same tick as `baselineSample`. */
+  readonly editedSample: BaselineComparisonSample | null;
   readonly series: readonly ComparisonSeriesPoint[];
   readonly editedMidRun: boolean;
 }

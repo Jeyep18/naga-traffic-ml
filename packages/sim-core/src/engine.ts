@@ -430,6 +430,7 @@ export class TrafficSimulation {
   /** Vehicles removed after blocking a junction for `TOW_AFTER_TICKS`. */
   private totalTowed = 0;
   private totalTravelTimeSec = 0;
+  private vehicleTicks = 0;
   private totalReroutes = 0;
   private redLightViolations = 0;
   private lastTickCrossings: CrossingRecord[] = [];
@@ -2241,6 +2242,7 @@ export class TrafficSimulation {
   /** Advance simulation by exactly one fixed timestep (`dtSec = 0.1 s`). */
   step(): void {
     this.tick += 1;
+    this.vehicleTicks += this.vehicles.length;
     this.lastTickCrossings = [];
 
     // 1. Step fixed-time traffic signals & momentary curb-parking timers
@@ -5109,6 +5111,8 @@ export class TrafficSimulation {
       stoppedCount,
       avgSpeedMps: count > 0 ? speedSum / count : 0,
       avgTravelTimeSec: this.totalArrived > 0 ? this.totalTravelTimeSec / this.totalArrived : 0,
+      avgTimeOnRoadSec:
+        this.totalSpawned > 0 ? (this.vehicleTicks * this.dtSec) / this.totalSpawned : 0,
       totalReroutes: this.totalReroutes,
       stateHash: includeHash ? this.computeStateHash() : 0,
       fleetCounts,

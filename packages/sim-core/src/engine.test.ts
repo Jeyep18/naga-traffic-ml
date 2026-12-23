@@ -494,6 +494,23 @@ describe("TrafficSimulation invariants, continuity & determinism", () => {
     expect(m.stoppedCount).toBeLessThan(m.activeCount * 0.4);
   });
 
+  it("counts unfinished trips in the average time on the road", () => {
+    const sim = new TrafficSimulation(loadRealNagaNetwork(), {
+      seed: 5,
+      maxVehicles: 1000,
+      spawnRatePerMin: 60,
+    });
+    let vehicleSeconds = 0;
+    for (let i = 0; i < 600; i++) {
+      sim.step();
+      vehicleSeconds += sim.getMetrics().activeCount / 10;
+    }
+    const m = sim.getMetrics();
+    expect(m.totalSpawned).toBeGreaterThan(m.totalArrived);
+    // Vehicles entering or leaving within a step may differ by one step each
+    expect(Math.abs(m.avgTimeOnRoadSec - vehicleSeconds / m.totalSpawned)).toBeLessThan(0.2);
+  });
+
   it("clears both competing movements cleanly after a blocked exit reopens (blocked-box clearance)", () => {
     // 2 conflicting movements (W->E and S->N) meeting at an unsignalized junction with a short
     // exit e_out where a stopped car briefly blocks W->E, then moves away; both competing cars must clear.

@@ -11,6 +11,8 @@ import {
 } from "@naga/sim-core";
 import { create } from "zustand";
 
+import { TUTORIAL_PLACE } from "@/guide/tutorialPlace";
+import { followTutorial, TUTORIAL_STEPS, type TutorialStep } from "@/guide/tutorial";
 import type { BaselineComparisonSnapshot, SimSpeed } from "@/worker/simProtocol";
 
 export type ThemeMode = "light" | "dark";
@@ -221,7 +223,7 @@ interface AppState {
   followedVehicleInfo: VehicleInspectInfo | null;
   followedNotice: string | null;
 
-  // M3 Sandbox edit tools, Undo/Redo, Before/After comparison, & first-run tour
+  // M3 Sandbox edit tools, Undo/Redo, Before/After comparison, & newcomer tutorial
   sandboxEdits: ScenarioEdit[];
   undoStack: ScenarioEdit[][];
   redoStack: ScenarioEdit[][];
@@ -230,7 +232,8 @@ interface AppState {
   disabledSignalNodeIds: string[];
   signalTimings: Record<string, number[]>;
   baselineComparison: BaselineComparisonSnapshot | null;
-  tourStep: number | null;
+  /** Null when the newcomer tutorial is closed. */
+  tutorialStep: TutorialStep | null;
 
   setTheme: (theme: ThemeMode) => void;
   setQuality: (quality: QualityMode) => void;
@@ -292,9 +295,11 @@ interface AppState {
   clearAllSandboxEdits: () => void;
   replayFromStart: () => void;
   setSandboxRuntimeState: (payload: SandboxRuntimePayload) => void;
-  advanceTour: () => void;
-  dismissTour: () => void;
-  reopenTour: () => void;
+  openTutorial: () => void;
+  nextTutorialStep: () => void;
+  /** Moves the tutorial along after the person did, or undid, what a step asks for. */
+  syncTutorial: (trafficMenuOpened?: boolean) => void;
+  closeTutorial: () => void;
 }
 
 function readStorage(key: string): string | null {
@@ -330,9 +335,86 @@ function detectInitialInspectorOpen(): boolean {
   return window.innerWidth >= 900;
 }
 
-function detectInitialTourStep(): number | null {
+const TUTORIAL_KEY = "naga-tutorial-v1";
+
+function detectInitialTutorialStep(): TutorialStep | null {
   if (typeof window === "undefined") return null;
-  return readStorage("naga-tour-v1") === "dismissed" ? null : 0;
+  return readStorage(TUTORIAL_KEY) === "closed" ? null : "welcome";
+}
+
+/** Replays need every number from 00:00. */
+function restartFields(s: AppState): Partial<AppState> {
+  return {
+    simResetNonce: s.simResetNonce + 1,
+    simRunning: true,
+    simMetrics: null,
+    baselineComparison: null,
+    workerError: null,
+    followedVehicleId: null,
+    followedVehicleInfo: null,
+    followedNotice: null,
+    cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
+  };
+}
+
+const CLEAR_SELECTION: Partial<AppState> = {
+  selectedEdgeId: null,
+  selectedNodeId: null,
+  selectedSignalState: null,
+  selectedStationId: null,
+};
+
+/** What each step sets up when it begins. The person does the rest. */
+function enterTutorialStep(s: AppState, step: TutorialStep): Partial<AppState> {
+  const undone = (): Partial<AppState> =>
+    s.sandboxEdits.length > 0 ? commitSandboxEdits(s, []) : {};
+  switch (step) {
+    case "colors":
+      // Always the same traffic, so everyone sees the same lesson
+      return {
+        ...undone(),
+        ...restartFields(s),
+        ...CLEAR_SELECTION,
+        tutorialStep: step,
+        simSpeed: 2,
+        timeOfDay: DEFAULT_TIME_OF_DAY,
+        theme: "light",
+        spawnRatePerMin: DEFAULT_SPAWN_RATE_PER_MIN,
+        showCongestionOverlay: true,
+        cameraMode: "overview",
+        cameraCommand: {
+          kind: "preset",
+          preset: DEFAULT_LANDMARK,
+          tick: s.cameraCommand.tick + 1,
+        },
+      };
+    case "close_road":
+      return {
+        ...CLEAR_SELECTION,
+        tutorialStep: step,
+        cameraMode: "overview",
+        followedVehicleId: null,
+        followedVehicleInfo: null,
+        cameraCommand: {
+          kind: "focus_point",
+          pointXY: TUTORIAL_PLACE.pointXY,
+          tick: s.cameraCommand.tick + 1,
+        },
+      };
+    case "replay_road":
+    case "replay_lights":
+      return { tutorialStep: step, inspectorOpen: true };
+    case "read_road":
+    case "read_lights":
+      // Hold still while the person reads
+      return { tutorialStep: step, simRunning: false, inspectorOpen: true };
+    case "lights":
+      return { ...undone(), ...CLEAR_SELECTION, tutorialStep: step };
+    case "done":
+      return { tutorialStep: step, simRunning: true, simSpeed: 1 };
+    default:
+      return { tutorialStep: step };
+  }
 }
 
 const DEFAULT_PRESET = DEFAULT_LANDMARK;
@@ -394,7 +476,7 @@ export const useAppStore = create<AppState>((set) => ({
   disabledSignalNodeIds: [],
   signalTimings: {},
   baselineComparison: null,
-  tourStep: detectInitialTourStep(),
+  tutorialStep: detectInitialTutorialStep(),
 
   setTheme: (theme) => set({ theme }),
   setQuality: (quality) => {
@@ -696,15 +778,11 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   replayFromStart: () =>
     set((s) => ({
-      simResetNonce: s.simResetNonce + 1,
-      simRunning: true,
-      simMetrics: null,
-      baselineComparison: null,
-      workerError: null,
-      followedVehicleId: null,
-      followedVehicleInfo: null,
-      followedNotice: null,
-      cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
+      ...restartFields(s),
+      // The tutorial waits for several simulated minutes, so it plays them fast
+      ...(s.tutorialStep === "replay_road" || s.tutorialStep === "replay_lights"
+        ? { simSpeed: 8 as const }
+        : {}),
     })),
   setSandboxRuntimeState: (payload) =>
     set((s) => ({
@@ -715,18 +793,30 @@ export const useAppStore = create<AppState>((set) => ({
       baselineComparison:
         payload.comparison !== undefined ? payload.comparison : s.baselineComparison,
     })),
-  advanceTour: () =>
+  openTutorial: () => set({ tutorialStep: "welcome" }),
+  nextTutorialStep: () =>
     set((s) => {
-      if (s.tourStep === null) return s;
-      if (s.tourStep >= 2) {
-        writeStorage("naga-tour-v1", "dismissed");
-        return { tourStep: null };
-      }
-      return { tourStep: s.tourStep + 1 };
+      if (s.tutorialStep === null) return s;
+      const next = TUTORIAL_STEPS[TUTORIAL_STEPS.indexOf(s.tutorialStep) + 1];
+      return next ? enterTutorialStep(s, next) : s;
     }),
-  dismissTour: () => {
-    writeStorage("naga-tour-v1", "dismissed");
-    set({ tourStep: null });
+  syncTutorial: (trafficMenuOpened = false) =>
+    set((s) => {
+      if (s.tutorialStep === null) return s;
+      const comparison = s.baselineComparison;
+      const next = followTutorial(s.tutorialStep, {
+        edits: s.sandboxEdits,
+        trafficMenuOpened,
+        fairComparison: Boolean(comparison?.baselineReady && !comparison.editedMidRun),
+        simTimeSec: comparison?.editedSample?.simTimeSec ?? 0,
+      });
+      return next === s.tutorialStep ? s : enterTutorialStep(s, next);
+    }),
+  closeTutorial: () => {
+    writeStorage(TUTORIAL_KEY, "closed");
+    set((s) => ({
+      tutorialStep: null,
+      ...(s.tutorialStep === "welcome" ? {} : { simSpeed: 1 as const, simRunning: true }),
+    }));
   },
-  reopenTour: () => set({ tourStep: 0 }),
 }));

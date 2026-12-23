@@ -146,6 +146,27 @@ body,
   animation: panel-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+/* Marks the control the tutorial is asking for. */
+.guide-ring {
+  position: relative;
+}
+
+.guide-ring::after {
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--primary);
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+  animation: guide-pulse 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes guide-pulse {
+  from {
+    opacity: 0.35;
+  }
+}
+
 @keyframes pop-in {
   from {
     opacity: 0;
