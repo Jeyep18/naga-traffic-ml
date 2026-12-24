@@ -8,7 +8,7 @@ This directory holds preprocessed map data for **Naga City (Centro, Panganiban D
   - `buildings.json` — simplified building footprints in local meters with OSM or estimated heights and footprint areas (used by low-quality mode culling).
   - `water.json` — flat Naga River landmark polygons.
   - `scenery.json` — looks only, never read by the simulation: road surface, sidewalks, building types and heights, trees, poles and car parks. It covers the whole map, including the river banks and bridges. It also holds `trims`: building footprints cut back to the curb where the drawn road is wider than the gap mapped in OSM (`buildings.json` keeps the original shapes). Trees, poles, sidewalks, building types, banks, bridges and the mall car park are estimates.
-- **Building heights:** [Google Open Buildings 2.5D Temporal](https://sites.research.google/gr/open-buildings/temporal/) (2023), CC BY 4.0. These are estimates from satellite images. OpenStreetMap heights and floor counts are used first.
+- **Building heights:** [Google Open Buildings 2.5D Temporal](https://sites.research.google/gr/open-buildings/temporal/) (2023), offered under CC BY 4.0 or ODbL; the combined files here use it under ODbL. These are estimates from satellite images. OpenStreetMap heights and floor counts are used first.
 - **Textures in `apps/web/src/assets/textures/`:** [ambientCG](https://ambientcg.com/) Asphalt031, Concrete034, Grass004 and Ground037, CC0.
 
 ## How to regenerate

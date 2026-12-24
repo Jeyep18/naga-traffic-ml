@@ -18,7 +18,7 @@ The site is static files on Cloudflare Workers Static Assets. There is no server
 
 1. Sign in to the Cloudflare account that owns the `jeyep.workers.dev` subdomain. The free plan is enough.
 2. Open **Workers & Pages** and check that no Worker there is already named `naga-traffic-sandbox`, because deploying would replace it.
-3. Create a Worker by importing a GitHub repository. When GitHub asks, give Cloudflare access to **only** this repository. It can stay private.
+3. Create a Worker by importing a GitHub repository. When GitHub asks, give Cloudflare access to **only** this repository.
 4. Use these settings:
 
    | Setting                            | Value                         |

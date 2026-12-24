@@ -110,5 +110,7 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
+    // Published at /licenses.md: the bundled packages require their notices to go with the app.
+    license: { fileName: "licenses.md" },
   },
 });

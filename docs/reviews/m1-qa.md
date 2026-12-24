@@ -35,7 +35,7 @@ Target tested: Production build (`pnpm --filter @naga/web preview -- --port 4173
 ## Owner physical-device verification (2026-12-21)
 
 - **Desktop laptop (RTX 4050):** Stable **144 FPS**.
-- **Physical Android phone (LAN `192.168.0.163:4173`):** **60 to 100 FPS** on both Normal Q and Low Q. Touch orbit/zoom, landmark jumps, and light/dark ODbL attribution all worked cleanly.
+- **Physical Android phone (LAN, port 4173):** **60 to 100 FPS** on both Normal Q and Low Q. Touch orbit/zoom, landmark jumps, and light/dark ODbL attribution all worked cleanly.
 - **Finding reported by owner:** Left/Right (`A`/`D` and Arrow/D-pad buttons) in Street mode rotated around the camera's forward axis instead of panning/strafing left and right relative to facing direction, and desktop WASD/Arrows needed smoother movement.
 - **Fix applied and verified:** Moved Street View look target to `1.5 m` in front of the eye for natural drag look-around, switched all `A`/`D` and Left/Right arrow/D-pad controls to true directional horizontal strafe (`controls.truck`), and moved WASD/Arrow + press-and-hold D-pad movement into a continuous `useFrame` loop with altitude-scaled speed and diagonal normalization (`Q`/`E` for optional keyboard yaw). Owner re-tested on desktop and phone and confirmed fixed.
 
