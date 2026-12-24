@@ -65,6 +65,7 @@ export interface SimEdge {
   readonly laneWidthSource: Provenance;
   /** Paved width (m) outside the lanes on each side, up to the curb. */
   readonly shoulderM?: number;
+  readonly shoulderSource?: Provenance;
   readonly maxSpeedMps: number;
   readonly speedSource: Provenance;
   readonly lengthM: number;

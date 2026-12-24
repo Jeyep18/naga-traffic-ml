@@ -21,14 +21,17 @@ import {
   TrafficSimulation,
 } from "@naga/sim-core";
 
-import { interval, mean, round, runPool } from "./pool";
+import { intervalByBaseline, mean, round, runPool, tFactor } from "./pool";
 
 const MINUTES = 20;
 const CITY_SEEDS = [4001, 4002, 4003, 4004, 4005, 4006];
 const LOCAL_SEEDS = [4001, 4002, 4003, 4004];
 const LOCAL_TARGETS = 8;
-/** Runs that show how much a change too small to matter still moves the result. */
-const LUCK_SEEDS = Array.from({ length: 20 }, (_, i) => 5001 + i);
+/**
+ * Runs that show how much a change too small to matter still moves the result. Most do not move it at
+ * all and a few move it a lot, so it takes many to get a steady answer.
+ */
+const LUCK_SEEDS = Array.from({ length: 60 }, (_, i) => 5001 + i);
 /** Same amounts as the Light, Normal and Heavy buttons in the app. */
 const DEMAND = { light: 30, normal: 60, heavy: 100 };
 const CHECKPOINTS_MIN = [3, 5, 10, 20];
@@ -318,8 +321,11 @@ async function main(
       const b = baseOf(r.task);
       return b ? [{ r, b }] : [];
     });
-    const [pct, plusMinus] = interval(
-      pairs.map(({ r, b }) => 100 * (last(r).timeInNetworkSec / last(b).timeInNetworkSec - 1)),
+    const [pct, plusMinus] = intervalByBaseline(
+      pairs.map(({ r, b }) => ({
+        baseline: `${b.task.seed} ${b.task.timeOfDay}`,
+        value: 100 * (last(r).timeInNetworkSec / last(b).timeInNetworkSec - 1),
+      })),
     );
     const diff = (f: (r: Result) => number) => ({
       before: round(mean(pairs.map(({ b }) => f(b)))),
@@ -391,7 +397,7 @@ async function main(
       return a && b ? [100 * (a.timeInNetworkSec / b.timeInNetworkSec - 1)] : [];
     });
     const spread = Math.sqrt(mean(changes.map((x) => x * x)));
-    return { minute, pct: round(1.96 * spread) };
+    return { minute, pct: round(tFactor(changes.length) * spread) };
   });
 
   const app = {

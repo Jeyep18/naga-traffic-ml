@@ -84,6 +84,7 @@ export const EdgeDataSchema = z
     laneWidthM: z.number().gt(1.5).lte(5.0),
     laneWidthSource: ProvenanceSchema.default("estimated"),
     shoulderM: z.number().min(0).default(0),
+    shoulderSource: ProvenanceSchema.default("estimated"),
     maxSpeedMps: z.number().gt(1.0).lte(40.0),
     speedSource: ProvenanceSchema,
     lengthM: z.number().gte(1.0),

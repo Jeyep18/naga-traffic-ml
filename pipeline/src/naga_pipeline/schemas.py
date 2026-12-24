@@ -97,6 +97,7 @@ class EdgeData(BaseModel):
     laneWidthSource: Provenance = "estimated"
     # Paved width outside the lanes on each side, where OSM gives the street's full width
     shoulderM: float = Field(default=0.0, ge=0.0)
+    shoulderSource: Provenance = "estimated"
     maxSpeedMps: float = Field(gt=1.0, le=40.0)
     speedSource: Provenance
     lengthM: float = Field(ge=1.0)

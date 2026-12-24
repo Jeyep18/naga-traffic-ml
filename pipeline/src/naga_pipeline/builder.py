@@ -666,7 +666,8 @@ def build_district_from_osm_xml(
 
         half_lanes = lanes * lane_width * (0.5 if oneway else 1.0)
         osm_way_id = _first_int(data.get("osmid"))
-        shoulder = max(0.0, way_width.get(osm_way_id or 0, 0.0) * 0.5 - half_lanes)
+        mapped_width = way_width.get(osm_way_id or 0, 0.0)
+        shoulder = max(0.0, mapped_width * 0.5 - half_lanes)
 
         setback = min(length_m * 0.22, max(3.5, lanes * lane_width * 1.1))
         eid = f"e{edge_counter}"
@@ -686,6 +687,7 @@ def build_district_from_osm_xml(
             laneWidthM=lane_width,
             laneWidthSource="estimated",
             shoulderM=round(shoulder, 2),
+            shoulderSource="osm" if mapped_width > 0 else "estimated",
             maxSpeedMps=max_speed,
             speedSource=speed_src,
             lengthM=length_m,

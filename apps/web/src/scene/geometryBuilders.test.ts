@@ -33,6 +33,7 @@ describe("geometryBuilders", () => {
     lanesSource: "estimated",
     laneWidthM: 3.1,
     shoulderM: 0,
+    shoulderSource: "estimated",
     laneWidthSource: "estimated",
     maxSpeedMps: 9.72,
     speedSource: "estimated",

@@ -128,6 +128,8 @@ const FIRM_BRAKING = 6;
 const JAYWALKER_SHARE = 0.3;
 const MAX_TRIP_M = 520;
 const RIDE_PATIENCE_TICKS = 3600;
+/** How long a vehicle stands at the curb while this many people step in. */
+export const boardingTicks = (riders: number): number => 30 + riders * 12;
 const PEDESTRIAN_SEED_SALT = 0x2f6b1d93;
 
 const TIME_INDEX: Readonly<Record<TimeOfDayId, number>> = {
@@ -1143,18 +1145,20 @@ export class PedestrianModel {
     sideX: number,
     sideY: number,
   ): number {
-    let n = 0;
+    const boarding: Person[] = [];
     for (const p of this.ridersByEdge.get(v.edgeIdx) ?? []) {
-      if (n >= seats || p.state !== PedestrianState.WaitingForRide) continue;
+      if (boarding.length >= seats || p.state !== PedestrianState.WaitingForRide) continue;
       if (!wantsRide(p, v.type) || p.edgeS < backS - 6 || p.edgeS > frontS + 6) continue;
       p.state = PedestrianState.Boarding;
       p.vehicleId = v.id;
-      p.timer = 200;
       p.targetX = sideX;
       p.targetY = sideY;
-      n += 1;
+      boarding.push(p);
     }
-    return n;
+    // Nobody may give up while the vehicle is still loading
+    const patience = Math.max(200, boardingTicks(boarding.length) + 20);
+    for (const p of boarding) p.timer = patience;
+    return boarding.length;
   }
 
   finishBoarding(vehicleId: number): void {
@@ -1165,15 +1169,16 @@ export class PedestrianModel {
     }
   }
 
-  /** A passenger gets off beside the vehicle and walks on. */
-  alight(edgeIdx: number, s: number, x: number, y: number): void {
+  /** A passenger gets off beside the vehicle and walks on. False when there is no safe place to. */
+  alight(edgeIdx: number, s: number, x: number, y: number): boolean {
     const spot = this.spotOnEdge(edgeIdx, s);
-    if (!spot || (this.view?.bodyDistance(x, y) ?? 1) < BODY_CLEARANCE_M) return;
+    if (!spot || (this.view?.bodyDistance(x, y) ?? 1) < BODY_CLEARANCE_M) return false;
     const p = this.spawnAt(spot.linkIdx, spot.d);
     p.x = x;
     p.y = y;
     p.state = PedestrianState.Alighting;
     this.droppedOff += 1;
+    return true;
   }
 
   /** People standing or walking on the road surface, whom vehicles must not touch. */

@@ -20,7 +20,13 @@ import {
   resolveNagaStations,
   TIME_OF_DAY_PROFILES,
 } from "./nagaLocalData";
-import { PedestrianModel, type StreetView, type VehicleApproach, WalkSignal } from "./pedestrians";
+import {
+  boardingTicks,
+  PedestrianModel,
+  type StreetView,
+  type VehicleApproach,
+  WalkSignal,
+} from "./pedestrians";
 import { SeededRng } from "./prng";
 import { findRoute, type RoutableEdge } from "./router";
 import type { ScenarioEdit } from "./scenario";
@@ -2873,11 +2879,13 @@ export class TrafficSimulation {
     const n = people.startBoarding(v, v.s - v.profile.lengthM, v.s, free, side.x, side.y);
     v.boarding = n;
     if (n > 0) {
-      v.stopDwellTicks = 30 + n * 12;
+      v.stopDwellTicks = boardingTicks(n);
     } else if (v.passengers > 0 && v.type !== VehicleTypeCode.Car) {
-      v.passengers -= 1;
-      people.alight(v.edgeIdx, v.s - v.profile.lengthM * 0.5, side.x, side.y);
-      this.updatePersonEntries();
+      // Without a safe place to step out, the passenger stays aboard until a later stop
+      if (people.alight(v.edgeIdx, v.s - v.profile.lengthM * 0.5, side.x, side.y)) {
+        v.passengers -= 1;
+        this.updatePersonEntries();
+      }
     }
   }
 

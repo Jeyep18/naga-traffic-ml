@@ -39,6 +39,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: pnpm test:sim
         if: ${{ !cancelled() }}
+      - run: pnpm --filter @naga/sim-runner test
+        if: ${{ !cancelled() }}
 
   pipeline:
     name: Map pipeline and training

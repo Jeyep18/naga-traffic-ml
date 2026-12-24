@@ -236,7 +236,10 @@ def test_build_district_validates_connectivity_provenance_and_no_nonroad_edges(t
     # A mapped street width beyond the lanes becomes a shoulder on both sides
     avenue = by_name["Magsaysay Avenue"]
     assert math.isclose(avenue.shoulderM, 5.5 - avenue.lanes * avenue.laneWidthM, abs_tol=0.01)
+    assert avenue.shoulderSource == "osm"
+    # Without a mapped width the zero is a guess, and the file says so
     assert by_name["Panganiban Drive"].shoulderM == 0
+    assert by_name["Panganiban Drive"].shoulderSource == "estimated"
 
     assert len(network.pois) == 1
 

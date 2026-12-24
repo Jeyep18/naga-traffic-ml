@@ -35,15 +35,15 @@
         "n7828680071",
         "n11152432734"
       ],
-      "delaySharePct": 5.7,
-      "delayedVehicles": 6.8,
+      "delaySharePct": 6.6,
+      "delayedVehicles": 7.9,
       "causesPct": {
         "red_light": 51,
         "people": 0,
         "pickup": 0,
         "road_ahead_full": 0,
-        "giving_way": 26,
-        "slow_moving": 23
+        "giving_way": 27,
+        "slow_moving": 22
       },
       "emptyGreenPct": 28,
       "verdict": "helps",
@@ -57,44 +57,44 @@
         "runs": 16,
         "betterRuns": 13,
         "area": {
-          "pct": -13.5,
-          "plusMinus": 6.8
+          "pct": -8,
+          "plusMinus": 6.6
         },
         "junction": {
-          "pct": -46.3,
-          "plusMinus": 8.8
+          "pct": -40.2,
+          "plusMinus": 9.5
         },
         "city": {
-          "pct": -0.6,
-          "plusMinus": 1.1
+          "pct": -0.2,
+          "plusMinus": 1.4
         },
         "peopleWait": {
-          "pct": -0.3,
-          "plusMinus": 3.2
+          "pct": -2.7,
+          "plusMinus": 3.5
         },
         "arrived": {
-          "pct": -0.2,
-          "plusMinus": 1
+          "pct": 0.3,
+          "plusMinus": 1.2
         }
       },
       "evening": {
         "runs": 8,
-        "betterRuns": 5,
+        "betterRuns": 7,
         "area": {
-          "pct": -1.2,
-          "plusMinus": 15.1
+          "pct": -11.7,
+          "plusMinus": 16.3
         },
         "junction": {
-          "pct": -36.4,
-          "plusMinus": 8.5
+          "pct": -44.1,
+          "plusMinus": 7.6
         },
         "city": {
-          "pct": -0.3,
-          "plusMinus": 1.2
+          "pct": -1.7,
+          "plusMinus": 1
         },
         "peopleWait": {
-          "pct": -9.6,
-          "plusMinus": 4.7
+          "pct": -3.4,
+          "plusMinus": 6.5
         },
         "arrived": {
           "pct": 0.7,
@@ -150,83 +150,79 @@
         "n9681488346",
         "n11409097919"
       ],
-      "delaySharePct": 3.8,
-      "delayedVehicles": 4.5,
+      "delaySharePct": 4,
+      "delayedVehicles": 4.8,
       "causesPct": {
-        "red_light": 57,
+        "red_light": 58,
         "people": 0,
         "pickup": 0,
         "road_ahead_full": 0,
-        "giving_way": 26,
-        "slow_moving": 16
+        "giving_way": 25,
+        "slow_moving": 17
       },
-      "emptyGreenPct": 42,
+      "emptyGreenPct": 43,
       "verdict": "helps",
       "edits": [
-        {
-          "type": "set_smart_light",
-          "nodeId": "n254716165"
-        },
-        {
-          "type": "close_edge",
-          "edgeId": "e668"
-        },
         {
           "type": "set_smart_light",
           "nodeId": "n254715532"
         },
         {
           "type": "set_crosswalk",
-          "siteId": "e1064@20",
-          "marked": true
+          "siteId": "e1063@9",
+          "marked": false
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716165"
         }
       ],
       "morning": {
         "runs": 16,
-        "betterRuns": 15,
+        "betterRuns": 16,
         "area": {
-          "pct": -21,
-          "plusMinus": 6.9
+          "pct": -26.5,
+          "plusMinus": 6.4
         },
         "junction": {
-          "pct": -67.5,
-          "plusMinus": 3.7
+          "pct": -65,
+          "plusMinus": 3.6
         },
         "city": {
-          "pct": -1,
-          "plusMinus": 0.8
+          "pct": -1.3,
+          "plusMinus": 1
         },
         "peopleWait": {
-          "pct": -1.7,
-          "plusMinus": 4.7
+          "pct": -3.6,
+          "plusMinus": 4.3
         },
         "arrived": {
-          "pct": 0.3,
-          "plusMinus": 0.9
+          "pct": 0.4,
+          "plusMinus": 1
         }
       },
       "evening": {
         "runs": 8,
         "betterRuns": 8,
         "area": {
-          "pct": -45.6,
-          "plusMinus": 8.3
+          "pct": -31.8,
+          "plusMinus": 11.8
         },
         "junction": {
-          "pct": -81.9,
-          "plusMinus": 6.2
+          "pct": -70.4,
+          "plusMinus": 5.1
         },
         "city": {
-          "pct": -0.9,
-          "plusMinus": 2
+          "pct": -1.3,
+          "plusMinus": 2.2
         },
         "peopleWait": {
-          "pct": -6.9,
+          "pct": -2.6,
           "plusMinus": 5
         },
         "arrived": {
-          "pct": 1.1,
-          "plusMinus": 1.1
+          "pct": 0.7,
+          "plusMinus": 1.5
         }
       }
     },
@@ -261,55 +257,54 @@
         "n7828327491",
         "n11409097919"
       ],
-      "delaySharePct": 3.8,
-      "delayedVehicles": 4.5,
+      "delaySharePct": 3.9,
+      "delayedVehicles": 4.7,
       "causesPct": {
         "red_light": 56,
         "people": 0,
-        "pickup": 1,
+        "pickup": 0,
         "road_ahead_full": 0,
-        "giving_way": 20,
-        "slow_moving": 22
+        "giving_way": 22,
+        "slow_moving": 21
       },
-      "emptyGreenPct": 38,
+      "emptyGreenPct": 37,
       "verdict": "jam_moves",
       "edits": [
         {
           "type": "close_edge",
-          "edgeId": "e809"
+          "edgeId": "e812"
         },
         {
           "type": "set_smart_light",
           "nodeId": "n254716705"
         },
         {
-          "type": "set_signal_timing",
-          "nodeId": "n254716718",
-          "phaseIndex": 0,
-          "greenSec": 45
+          "type": "set_crosswalk",
+          "siteId": "e725@376",
+          "marked": false
         }
       ],
       "morning": {
         "runs": 16,
         "betterRuns": 16,
         "area": {
-          "pct": -52.7,
-          "plusMinus": 3.3
+          "pct": -54.9,
+          "plusMinus": 3.9
         },
         "junction": {
-          "pct": -79,
-          "plusMinus": 2.2
+          "pct": -82.8,
+          "plusMinus": 2.6
         },
         "city": {
-          "pct": 4,
+          "pct": 1.3,
           "plusMinus": 1.1
         },
         "peopleWait": {
-          "pct": 0.8,
-          "plusMinus": 3.3
+          "pct": -4.3,
+          "plusMinus": 3.5
         },
         "arrived": {
-          "pct": -4.8,
+          "pct": -2,
           "plusMinus": 0.9
         }
       },
@@ -318,23 +313,23 @@
         "betterRuns": 8,
         "area": {
           "pct": -54.9,
-          "plusMinus": 3.4
+          "plusMinus": 8.2
         },
         "junction": {
-          "pct": -76.1,
-          "plusMinus": 2.6
+          "pct": -81,
+          "plusMinus": 5.9
         },
         "city": {
-          "pct": 3.1,
-          "plusMinus": 2.2
+          "pct": 2.1,
+          "plusMinus": 2.1
         },
         "peopleWait": {
-          "pct": -2.2,
-          "plusMinus": 4.8
+          "pct": 2.5,
+          "plusMinus": 8.7
         },
         "arrived": {
-          "pct": -2.7,
-          "plusMinus": 1.4
+          "pct": -1.8,
+          "plusMinus": 2
         }
       }
     },
@@ -362,15 +357,15 @@
         "n7053544158",
         "n7418877241"
       ],
-      "delaySharePct": 3.3,
-      "delayedVehicles": 3.9,
+      "delaySharePct": 3.8,
+      "delayedVehicles": 4.6,
       "causesPct": {
-        "red_light": 59,
+        "red_light": 58,
         "people": 0,
         "pickup": 0,
         "road_ahead_full": 2,
-        "giving_way": 22,
-        "slow_moving": 17
+        "giving_way": 24,
+        "slow_moving": 16
       },
       "emptyGreenPct": 34,
       "verdict": "jam_moves",
@@ -380,17 +375,15 @@
           "edgeId": "e977"
         },
         {
-          "type": "add_signal",
-          "nodeId": "n254716599"
-        },
-        {
-          "type": "set_smart_light",
-          "nodeId": "n254721313"
-        },
-        {
           "type": "set_crosswalk",
-          "siteId": "e136@96",
+          "siteId": "e677@65",
           "marked": true
+        },
+        {
+          "type": "set_signal_timing",
+          "nodeId": "n254721313",
+          "phaseIndex": 1,
+          "greenSec": 15
         },
         {
           "type": "set_smart_light",
@@ -401,48 +394,48 @@
         "runs": 16,
         "betterRuns": 16,
         "area": {
-          "pct": -56.3,
-          "plusMinus": 3.1
+          "pct": -52.8,
+          "plusMinus": 4
         },
         "junction": {
-          "pct": -65.6,
-          "plusMinus": 3.5
+          "pct": -52.9,
+          "plusMinus": 5.9
         },
         "city": {
-          "pct": 2.5,
-          "plusMinus": 1
+          "pct": 4.2,
+          "plusMinus": 1.3
         },
         "peopleWait": {
-          "pct": 2.3,
-          "plusMinus": 4.1
+          "pct": -2.2,
+          "plusMinus": 4.3
         },
         "arrived": {
-          "pct": -2.5,
-          "plusMinus": 1
+          "pct": -2.7,
+          "plusMinus": 1.3
         }
       },
       "evening": {
         "runs": 8,
         "betterRuns": 8,
         "area": {
-          "pct": -60.4,
-          "plusMinus": 4.2
+          "pct": -57.8,
+          "plusMinus": 5.4
         },
         "junction": {
-          "pct": -69.8,
-          "plusMinus": 3.5
+          "pct": -57.6,
+          "plusMinus": 10.2
         },
         "city": {
-          "pct": 3.7,
-          "plusMinus": 0.9
+          "pct": 5.6,
+          "plusMinus": 3.7
         },
         "peopleWait": {
-          "pct": -1.7,
-          "plusMinus": 4.4
+          "pct": -0.2,
+          "plusMinus": 6.5
         },
         "arrived": {
-          "pct": -2.1,
-          "plusMinus": 0.7
+          "pct": -4.7,
+          "plusMinus": 4.6
         }
       }
     },
@@ -481,55 +474,49 @@
         "n13982296608",
         "n13982296611"
       ],
-      "delaySharePct": 3.2,
-      "delayedVehicles": 3.9,
+      "delaySharePct": 3,
+      "delayedVehicles": 3.6,
       "causesPct": {
         "red_light": 0,
         "people": 10,
         "pickup": 0,
-        "road_ahead_full": 43,
-        "giving_way": 34,
-        "slow_moving": 13
+        "road_ahead_full": 38,
+        "giving_way": 37,
+        "slow_moving": 15
       },
       "emptyGreenPct": null,
-      "verdict": "jam_moves",
+      "verdict": "helps",
       "edits": [
         {
           "type": "close_edge",
           "edgeId": "e462"
         },
         {
-          "type": "set_crosswalk",
-          "siteId": "e459@5",
-          "marked": true
-        },
-        {
-          "type": "set_crosswalk",
-          "siteId": "e459@50",
-          "marked": false
+          "type": "set_smart_light",
+          "nodeId": "n254713607"
         }
       ],
       "morning": {
         "runs": 16,
-        "betterRuns": 16,
+        "betterRuns": 15,
         "area": {
-          "pct": -37.9,
-          "plusMinus": 6.7
+          "pct": -43.1,
+          "plusMinus": 10.3
         },
         "junction": {
-          "pct": -64.5,
-          "plusMinus": 9.2
+          "pct": -74.8,
+          "plusMinus": 6.9
         },
         "city": {
-          "pct": 1.3,
-          "plusMinus": 1.1
+          "pct": 1.2,
+          "plusMinus": 1.2
         },
         "peopleWait": {
-          "pct": 1.4,
-          "plusMinus": 4.5
+          "pct": -3.8,
+          "plusMinus": 4.4
         },
         "arrived": {
-          "pct": -1.3,
+          "pct": -1,
           "plusMinus": 0.9
         }
       },
@@ -537,24 +524,126 @@
         "runs": 8,
         "betterRuns": 8,
         "area": {
-          "pct": -46,
-          "plusMinus": 9.1
+          "pct": -47.1,
+          "plusMinus": 7.5
         },
         "junction": {
-          "pct": -72.1,
-          "plusMinus": 10
+          "pct": -68.4,
+          "plusMinus": 21.3
         },
         "city": {
-          "pct": 2.5,
-          "plusMinus": 1.8
+          "pct": 0.7,
+          "plusMinus": 2.4
         },
         "peopleWait": {
-          "pct": -0.4,
-          "plusMinus": 5.9
+          "pct": -3.3,
+          "plusMinus": 4.3
         },
         "arrived": {
           "pct": -0.3,
-          "plusMinus": 0.9
+          "plusMinus": 1.1
+        }
+      }
+    },
+    {
+      "nodeId": "n254714878",
+      "name": "Leon Sa Aureus Street and Magsaysay Avenue",
+      "x": 1413,
+      "y": 318,
+      "zoneNodeIds": [
+        "n193253039",
+        "n215255894",
+        "n215255910",
+        "n254708639",
+        "n254709810",
+        "n254714878",
+        "n254714885",
+        "n254714973",
+        "n254714992",
+        "n254715016",
+        "n254715499",
+        "n254715589",
+        "n254715807",
+        "n254715891",
+        "n254715903",
+        "n254716176",
+        "n254734580",
+        "n254734582",
+        "n271861781",
+        "n8410709993",
+        "n10578117118",
+        "n10578117119",
+        "n13982296646",
+        "n13982296649"
+      ],
+      "delaySharePct": 2.4,
+      "delayedVehicles": 2.9,
+      "causesPct": {
+        "red_light": 77,
+        "people": 0,
+        "pickup": 0,
+        "road_ahead_full": 1,
+        "giving_way": 13,
+        "slow_moving": 10
+      },
+      "emptyGreenPct": 59,
+      "verdict": "helps",
+      "edits": [
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254714878"
+        },
+        {
+          "type": "close_edge",
+          "edgeId": "e564"
+        }
+      ],
+      "morning": {
+        "runs": 16,
+        "betterRuns": 16,
+        "area": {
+          "pct": -53.7,
+          "plusMinus": 3.7
+        },
+        "junction": {
+          "pct": -56.4,
+          "plusMinus": 3.7
+        },
+        "city": {
+          "pct": 0.5,
+          "plusMinus": 1.2
+        },
+        "peopleWait": {
+          "pct": -6.1,
+          "plusMinus": 3.4
+        },
+        "arrived": {
+          "pct": -0.2,
+          "plusMinus": 1.3
+        }
+      },
+      "evening": {
+        "runs": 8,
+        "betterRuns": 8,
+        "area": {
+          "pct": -58.6,
+          "plusMinus": 5.1
+        },
+        "junction": {
+          "pct": -62.3,
+          "plusMinus": 5.4
+        },
+        "city": {
+          "pct": -0.8,
+          "plusMinus": 1.5
+        },
+        "peopleWait": {
+          "pct": -8.2,
+          "plusMinus": 4.5
+        },
+        "arrived": {
+          "pct": 0.7,
+          "plusMinus": 0.8
         }
       }
     },
@@ -594,78 +683,88 @@
         "n5710029518",
         "n5850418574"
       ],
-      "delaySharePct": 2.5,
-      "delayedVehicles": 3,
+      "delaySharePct": 2.3,
+      "delayedVehicles": 2.8,
       "causesPct": {
         "red_light": 59,
         "people": 0,
         "pickup": 1,
         "road_ahead_full": 0,
-        "giving_way": 23,
+        "giving_way": 22,
         "slow_moving": 17
       },
-      "emptyGreenPct": 35,
+      "emptyGreenPct": 34,
       "verdict": "helps",
       "edits": [
         {
           "type": "close_edge",
-          "edgeId": "e766"
+          "edgeId": "e765"
+        },
+        {
+          "type": "set_smart_light",
+          "nodeId": "n254716336"
         },
         {
           "type": "set_smart_light",
           "nodeId": "n254716252"
         },
         {
-          "type": "set_smart_light",
-          "nodeId": "n254716336"
+          "type": "set_crosswalk",
+          "siteId": "e766@5",
+          "marked": false
+        },
+        {
+          "type": "set_crosswalk",
+          "siteId": "e764@60",
+          "marked": true
         }
       ],
       "morning": {
         "runs": 16,
         "betterRuns": 16,
         "area": {
-          "pct": -27.8,
-          "plusMinus": 3.5
+          "pct": -33.3,
+          "plusMinus": 3.9
         },
         "junction": {
-          "pct": -68.9,
-          "plusMinus": 3.4
+          "pct": -63.1,
+          "plusMinus": 3.3
         },
         "city": {
-          "pct": -0.3,
-          "plusMinus": 0.8
+          "pct": 0.1,
+          "plusMinus": 1.4
         },
         "peopleWait": {
-          "pct": -0.7,
-          "plusMinus": 2.6
+          "pct": -2.5,
+          "plusMinus": 4.1
         },
         "arrived": {
-          "pct": -0.6,
-          "plusMinus": 0.9
+          "pct": -0.5,
+          "plusMinus": 1.2
         }
       },
       "evening": {
         "runs": 8,
         "betterRuns": 8,
         "area": {
-          "pct": -24.2,
-          "plusMinus": 8.1
+          "pct": -33.6,
+          "plusMinus": 7.9
         },
         "junction": {
-          "pct": -64.8,
-          "plusMinus": 3.8
+          "pct": -57.5,
+          "plusMinus": 9.1
         },
         "city": {
-          "pct": 0.3,
-          "plusMinus": 0.7
+          "pct": -0.2,
+          "plusMinus": 1.9
         },
         "peopleWait": {
-          "pct": -6.7,
-          "plusMinus": 3.5
+          "pct": -4,
+          "plusMinus": 9.2
         },
         "arrived": {
-          "pct": 0,
-          "plusMinus": 1.2
+          "pct": 0.1,
+          "plusMinus": 2.9
         }
       }
     },
@@ -696,21 +795,21 @@
         "n7418877241"
       ],
       "delaySharePct": 2.3,
-      "delayedVehicles": 2.7,
+      "delayedVehicles": 2.8,
       "causesPct": {
-        "red_light": 42,
+        "red_light": 43,
         "people": 0,
         "pickup": 1,
         "road_ahead_full": 0,
-        "giving_way": 25,
-        "slow_moving": 32
+        "giving_way": 26,
+        "slow_moving": 31
       },
-      "emptyGreenPct": 32,
+      "emptyGreenPct": 33,
       "verdict": "helps",
       "edits": [
         {
           "type": "close_edge",
-          "edgeId": "e215"
+          "edgeId": "e72"
         },
         {
           "type": "set_smart_light",
@@ -722,181 +821,56 @@
         },
         {
           "type": "set_crosswalk",
-          "siteId": "e71@56",
+          "siteId": "e135@134",
           "marked": true
-        },
-        {
-          "type": "set_crosswalk",
-          "siteId": "e71@5",
-          "marked": false
-        }
-      ],
-      "morning": {
-        "runs": 16,
-        "betterRuns": 16,
-        "area": {
-          "pct": -48.5,
-          "plusMinus": 5.1
-        },
-        "junction": {
-          "pct": -47.9,
-          "plusMinus": 6.5
-        },
-        "city": {
-          "pct": 0.1,
-          "plusMinus": 0.7
-        },
-        "peopleWait": {
-          "pct": -1.2,
-          "plusMinus": 4.6
-        },
-        "arrived": {
-          "pct": -0.5,
-          "plusMinus": 0.8
-        }
-      },
-      "evening": {
-        "runs": 8,
-        "betterRuns": 8,
-        "area": {
-          "pct": -51,
-          "plusMinus": 5.4
-        },
-        "junction": {
-          "pct": -48.7,
-          "plusMinus": 9.2
-        },
-        "city": {
-          "pct": 1.2,
-          "plusMinus": 1.3
-        },
-        "peopleWait": {
-          "pct": -8.9,
-          "plusMinus": 5.7
-        },
-        "arrived": {
-          "pct": -0.5,
-          "plusMinus": 0.8
-        }
-      }
-    },
-    {
-      "nodeId": "n254710061",
-      "name": "Kayangga Street and Kayanga Road",
-      "x": 1179,
-      "y": 625,
-      "zoneNodeIds": [
-        "n193253039",
-        "n254710053",
-        "n254710061",
-        "n254710065",
-        "n254710074",
-        "n254710131",
-        "n254710160",
-        "n254710172",
-        "n254710199",
-        "n254710201",
-        "n254713549",
-        "n254713658",
-        "n254714182",
-        "n254714201",
-        "n254714210",
-        "n254714442",
-        "n254714612",
-        "n254714641",
-        "n254714756",
-        "n254714765",
-        "n254714809",
-        "n254714954",
-        "n254715196",
-        "n1993231114",
-        "n2511437692",
-        "n8725065547",
-        "n9747886744",
-        "n10578117119",
-        "n13958319346",
-        "n13982141809",
-        "n13982141877",
-        "n13982296604",
-        "n13982296605",
-        "n13982296634",
-        "n13982296637",
-        "n13982296640",
-        "n13982296643",
-        "n13982296649"
-      ],
-      "delaySharePct": 2.2,
-      "delayedVehicles": 2.6,
-      "causesPct": {
-        "red_light": 58,
-        "people": 0,
-        "pickup": 1,
-        "road_ahead_full": 0,
-        "giving_way": 17,
-        "slow_moving": 23
-      },
-      "emptyGreenPct": 21,
-      "verdict": "helps",
-      "edits": [
-        {
-          "type": "close_edge",
-          "edgeId": "e330"
-        },
-        {
-          "type": "set_smart_light",
-          "nodeId": "n254710061"
-        },
-        {
-          "type": "set_smart_light",
-          "nodeId": "n254710065"
         }
       ],
       "morning": {
         "runs": 16,
         "betterRuns": 15,
         "area": {
-          "pct": -20.1,
-          "plusMinus": 8.5
+          "pct": -30,
+          "plusMinus": 7.9
         },
         "junction": {
-          "pct": -43.2,
-          "plusMinus": 5.4
+          "pct": -55.2,
+          "plusMinus": 6
         },
         "city": {
-          "pct": 0.8,
-          "plusMinus": 2
+          "pct": 0,
+          "plusMinus": 1
         },
         "peopleWait": {
-          "pct": 2.8,
-          "plusMinus": 4
+          "pct": -5.3,
+          "plusMinus": 5.8
         },
         "arrived": {
-          "pct": -1.7,
-          "plusMinus": 1.8
+          "pct": -0.8,
+          "plusMinus": 0.9
         }
       },
       "evening": {
         "runs": 8,
         "betterRuns": 8,
         "area": {
-          "pct": -19.3,
-          "plusMinus": 5.3
+          "pct": -24.8,
+          "plusMinus": 13.7
         },
         "junction": {
-          "pct": -34.1,
-          "plusMinus": 5.2
+          "pct": -49.4,
+          "plusMinus": 10.8
         },
         "city": {
-          "pct": 2,
-          "plusMinus": 2.6
+          "pct": -0.8,
+          "plusMinus": 0.9
         },
         "peopleWait": {
-          "pct": -1.6,
-          "plusMinus": 4.2
+          "pct": -1,
+          "plusMinus": 5
         },
         "arrived": {
-          "pct": -0.7,
-          "plusMinus": 3
+          "pct": 0.8,
+          "plusMinus": 1.2
         }
       }
     }

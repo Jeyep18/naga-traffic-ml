@@ -4,8 +4,13 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { TrafficSimulation } from "./engine";
-import { PEDESTRIAN_BUFFER_STRIDE, PedestrianState } from "./pedestrians";
-import type { Point2D, SimEdge, SimNetwork } from "./types";
+import {
+  boardingTicks,
+  PEDESTRIAN_BUFFER_STRIDE,
+  type PedestrianModel,
+  PedestrianState,
+} from "./pedestrians";
+import { type Point2D, type SimEdge, type SimNetwork, VehicleTypeCode } from "./types";
 
 const naga = JSON.parse(
   readFileSync(resolve(process.cwd(), "../../data/naga-centro-magsaysay/network.json"), "utf8"),
@@ -107,6 +112,39 @@ describe("people on foot", () => {
     const m = sim.getMetrics().pedestrians;
     expect(m?.totalCrossings).toBeGreaterThan(100);
     expect(m?.totalPickedUp).toBeGreaterThan(0);
+  });
+
+  it("never loses a passenger: whoever leaves a vehicle appears on the street", () => {
+    const sim = nagaRun(11);
+    const inside = sim as unknown as { vehicles: { id: number; passengers: number }[] };
+    let before = new Map<number, number>();
+    let gotOff = 0;
+    for (let t = 0; t < 1800; t++) {
+      sim.step();
+      for (const v of inside.vehicles) {
+        gotOff += Math.max(0, (before.get(v.id) ?? v.passengers) - v.passengers);
+      }
+      before = new Map(inside.vehicles.map((v) => [v.id, v.passengers]));
+    }
+    expect(gotOff).toBeGreaterThan(5);
+    expect(sim.getMetrics().pedestrians?.totalDroppedOff).toBe(gotOff);
+  });
+
+  it("keeps a full jeepney's riders boarding until the last one is on", () => {
+    const sim = nagaRun(11);
+    for (let t = 0; t < 600; t++) sim.step();
+    const { people } = sim as unknown as { people: PedestrianModel };
+    const model = people as unknown as {
+      people: { state: number; ride: string; edgeS: number; timer: number }[];
+      ridersByEdge: Map<number, unknown[]>;
+    };
+    const riders = model.people.slice(0, 18);
+    for (const p of riders)
+      Object.assign(p, { state: WAITING_FOR_RIDE, ride: "public", edgeS: 50 });
+    model.ridersByEdge.set(0, riders);
+    const jeepney = { id: 999_999, type: VehicleTypeCode.Jeepney, edgeIdx: 0 };
+    expect(people.startBoarding(jeepney, 45, 55, 18, 0, 0)).toBe(18);
+    expect(Math.min(...riders.map((p) => p.timer))).toBeGreaterThan(boardingTicks(18));
   });
 
   it("repeats a run exactly from the same seed and differs with another seed", () => {
