@@ -20,7 +20,7 @@ The second search never switches a light off, and 1% of city time counts as much
 
 ## Results
 
-678 runs in the second search, no safety violations. Tests: 16 morning runs and 8 evening runs of 20 minutes per spot, each compared with the same traffic left alone. Negative is better.
+678 runs in the second search, no safety violations found; the rules were checked every 5 simulated seconds, not on every tick. Tests: 16 morning runs and 8 evening runs of 20 minutes per spot, each compared with the same traffic left alone. Negative is better.
 
 | Spot                                       | Near it, morning | Near it, evening | City, morning | Verdict       |
 | ------------------------------------------ | ---------------- | ---------------- | ------------- | ------------- |

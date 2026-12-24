@@ -444,7 +444,7 @@ function enterTutorialStep(s: AppState, step: TutorialStep): Partial<AppState> {
 /** New lights and crosswalks change the streets themselves, so the day starts again. */
 function rebuildFields(s: AppState, nextEdits: readonly ScenarioEdit[]): Partial<AppState> {
   if (buildKey(nextEdits) === buildKey(s.sandboxEdits)) return {};
-  return { ...restartFields(s), simRunning: s.simRunning };
+  return { ...replayFields(s), simRunning: s.simRunning };
 }
 
 /** Same traffic every time, so the AI's result and the person's can be compared. */
@@ -455,6 +455,21 @@ function tourTraffic(s: AppState): Partial<AppState> {
     theme: "light",
     spawnRatePerMin: DEFAULT_SPAWN_RATE_PER_MIN,
   };
+}
+
+/** A tour test always starts again with the tour's traffic, so its scores can be compared. */
+function replayFields(s: AppState): Partial<AppState> {
+  return s.tour?.step === "run" ? tourTraffic(s) : restartFields(s);
+}
+
+/** Whether two edit lists make the same changes, in any order. */
+function sameEdits(a: readonly ScenarioEdit[], b: readonly ScenarioEdit[]): boolean {
+  const key = (edits: readonly ScenarioEdit[]) =>
+    edits
+      .map((e) => JSON.stringify(e))
+      .sort()
+      .join();
+  return key(a) === key(b);
 }
 
 const DEFAULT_PRESET = DEFAULT_LANDMARK;
@@ -663,17 +678,7 @@ export const useAppStore = create<AppState>((set) => ({
         cameraMode: needsCleanReset && s.cameraMode === "follow" ? "overview" : s.cameraMode,
       };
     }),
-  resetSim: () =>
-    set((s) => ({
-      simResetNonce: s.simResetNonce + 1,
-      simMetrics: null,
-      baselineComparison: null,
-      workerError: null,
-      followedVehicleId: null,
-      followedVehicleInfo: null,
-      followedNotice: null,
-      cameraMode: s.cameraMode === "follow" ? "overview" : s.cameraMode,
-    })),
+  resetSim: () => set((s) => ({ ...replayFields(s), simRunning: s.simRunning })),
   setSimMetrics: (metrics) => set({ simMetrics: metrics }),
   setWorkerError: (message) => set({ workerError: message }),
   followVehicle: (vehicleId) =>
@@ -864,7 +869,7 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   replayFromStart: () =>
     set((s) => ({
-      ...restartFields(s),
+      ...replayFields(s),
       // The tutorial waits for several simulated minutes, so it plays them fast
       ...(s.tutorialStep === "replay_road" || s.tutorialStep === "replay_lights"
         ? { simSpeed: 8 as const }
@@ -967,17 +972,20 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => {
       if (s.tour?.step !== "run") return s;
       if (s.sandboxEdits.length === 0) return { tour: { ...s.tour, step: "problem" } };
+      // Someone may change the AI's fix while it plays, or undo back to it
+      const by = sameEdits(s.sandboxEdits, tourArea(s.tour)?.edits ?? []) ? "ai" : "you";
+      const tour: Tour = by === s.tour.by ? s.tour : { ...s.tour, by };
       const c = s.baselineComparison;
       const before = c?.baselineSample?.areaDelay;
       const after = c?.editedSample?.areaDelay;
       const seconds = c?.editedSample?.simTimeSec ?? 0;
-      if (c?.editedMidRun || !before || after == null || seconds < TOUR_RUN_SEC) return s;
+      if (c?.editedMidRun || !before || after == null || seconds < TOUR_RUN_SEC) return { tour };
       return {
         simRunning: false,
         tour: {
-          ...s.tour,
+          ...tour,
           step: "result",
-          scores: { ...s.tour.scores, [s.tour.by]: 100 * (after / before - 1) },
+          scores: { ...tour.scores, [by]: 100 * (after / before - 1) },
         },
       };
     }),

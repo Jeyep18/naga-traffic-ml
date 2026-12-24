@@ -14,7 +14,7 @@ Status: Accepted (plan approved by project owner)
 
 ## What each rule did
 
-20 simulated minutes per run. City rules: 6 seeds at each of the 4 times of day. Local changes: 4 seeds at each of the 8 busiest roads or lights in the morning rush. No overlap, red-light or pedestrian violations were found.
+20 simulated minutes per run. City rules: 6 seeds at each of the 4 times of day. Local changes: 4 seeds at each of the 8 busiest roads or lights in the morning rush. No overlap, red-light or pedestrian violations were found; the rules were checked every 5 simulated seconds, not on every tick.
 
 | Change                        | Before | After | Time on the road | Better in |
 | ----------------------------- | ------ | ----- | ---------------- | --------- |

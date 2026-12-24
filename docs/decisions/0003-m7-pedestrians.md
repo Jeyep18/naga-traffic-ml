@@ -18,7 +18,7 @@ Pass mark, set before the final run and unchanged from ADR 0002: lower time in t
 
 ### Final test
 
-Run once, on 120 runs per control. No overlap, red-light or pedestrian violations were found.
+Run once, on 120 runs per control. No overlap, red-light or pedestrian violations were found; the rules were checked once per simulated second, not on every tick.
 
 | Control             | Time in network | Average trip | Arrived | Longest red with a queue (mean per run) |
 | ------------------- | --------------- | ------------ | ------- | --------------------------------------- |

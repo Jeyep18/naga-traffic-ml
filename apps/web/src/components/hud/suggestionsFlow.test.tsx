@@ -127,6 +127,57 @@ describe("a tour", () => {
     expect(step()).toBe("run");
   });
 
+  it("scores a run as the AI's only while its changes are exactly the AI's", () => {
+    if (!withFix) throw new Error("No area with a fix");
+    store().startTour(withFix.nodeId);
+    store().watchAiFix();
+    // A new light starts the day again, so this is a fair run, but not the AI's
+    store().toggleNewSignal("n1");
+    store().syncTour();
+    expect(html()).toContain("now with your changes");
+    store().setSandboxRuntimeState({ comparison: ran(10, 15) });
+    store().syncTour();
+    expect(store().tour?.scores.ai).toBeUndefined();
+    expect(store().tour?.scores.you).toBeCloseTo(50);
+
+    store().watchAiFix();
+    store().toggleNewSignal("n1");
+    store().syncTour();
+    store().undoSandboxEdit();
+    store().setSandboxRuntimeState({ comparison: ran(10, 8) });
+    store().syncTour();
+    expect(store().tour?.scores.ai).toBeCloseTo(-20);
+    expect(store().tour?.scores.you).toBeCloseTo(50);
+  });
+
+  it("starts a test again with the tour's own traffic, whichever way it restarts", () => {
+    if (!withFix) throw new Error("No area with a fix");
+    const restarts = [
+      () => store().replayFromStart(),
+      () => store().resetSim(),
+      () => store().toggleNewSignal("n1"),
+      () => store().undoSandboxEdit(),
+    ];
+    store().startTour(withFix.nodeId);
+    store().watchAiFix();
+    const { timeOfDay, spawnRatePerMin } = store();
+    for (const restart of restarts) {
+      store().setTimeOfDay("late_night");
+      store().setSpawnRatePerMin(100);
+      const before = store().simResetNonce;
+      restart();
+      expect(store().simResetNonce).toBe(before + 1);
+      expect(store().timeOfDay).toBe(timeOfDay);
+      expect(store().spawnRatePerMin).toBe(spawnRatePerMin);
+    }
+    // Outside a test, a replay keeps the traffic the person chose
+    store().closeTour();
+    store().setSpawnRatePerMin(100);
+    store().replayFromStart();
+    expect(store().spawnRatePerMin).toBe(100);
+    store().setSpawnRatePerMin(spawnRatePerMin);
+  });
+
   it("has text for every step of every spot, without technical ids", () => {
     expect(html()).toContain(SUGGESTIONS.areas[0]?.name);
     for (const area of SUGGESTIONS.areas) {
