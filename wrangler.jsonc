@@ -1,0 +1,15 @@
+// Cloudflare settings for the public site. Static files only: no server code, no paid features.
+// Setup steps: docs/hosting.md
+{
+  "$schema": "https://unpkg.com/wrangler@4.177.0/config-schema.json",
+  // Also the first part of the public address: <name>.jeyep.workers.dev
+  "name": "naga-traffic-sandbox",
+  "compatibility_date": "2026-12-24",
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_metrics": false,
+  "assets": {
+    "directory": "./apps/web/dist",
+    "not_found_handling": "none",
+  },
+}

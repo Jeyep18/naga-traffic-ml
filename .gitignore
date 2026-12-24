@@ -13,6 +13,7 @@ build/
 
 # Local caches and raw OSM extracts (large binary files, regenerated via pipeline)
 .cache/
+.wrangler/
 *.osm.pbf
 *.osm.bz2
 

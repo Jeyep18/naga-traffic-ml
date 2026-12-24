@@ -37,6 +37,8 @@ uv run python -m pytest -v
 
 GitHub runs these checks on every push ([.github/workflows/checks.yml](.github/workflows/checks.yml)).
 
+See [docs/hosting.md](docs/hosting.md) for how the site is published.
+
 See [data/README.md](data/README.md) for regenerating the Naga City map data from Geofabrik's Philippines `.osm.pbf` extract, and [docs/DESIGN.md](docs/DESIGN.md) for visual tokens and accessibility rules.
 
 ## Attribution
