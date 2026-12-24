@@ -297,7 +297,7 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
   );
   const waterGeo = useMemo(() => buildMergedWaterGeometry(water.polygons), [water.polygons]);
   const buildingBuild = useMemo(() => {
-    // Plain boxes are only the fallback for when the scenery file did not load.
+    // Plain boxes stand in until the scenery file arrives, or for good if it does not load.
     if (scenery) {
       return { geometry: null, renderedCount: new Set(scenery.buildings.map((b) => b.id)).size };
     }
@@ -631,7 +631,7 @@ function SceneContent({ bundle, simFrameRef, onBuildingsCountChange }: SceneCont
         }}
       ></mesh>
 
-      {/* Flat river, only when the scenery file with banks and bridges did not load */}
+      {/* Flat river, until the scenery file with banks and bridges has loaded */}
       {!scenery && (
         <mesh geometry={waterGeo} raycast={NO_RAYCAST}>
           <meshStandardMaterial color={palette.water} roughness={0.12} metalness={0} />

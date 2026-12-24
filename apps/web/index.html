@@ -10,7 +10,39 @@
     <title>Naga Traffic Sandbox</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown while the app downloads. A copy of LoadingScreen, which then replaces it. -->
+    <div id="root">
+      <main class="flex h-full w-full items-center justify-center bg-background p-4">
+        <div
+          data-slot="card"
+          class="flex flex-col gap-6 rounded-xl border py-6 text-card-foreground w-full max-w-md border-border bg-card shadow-sm"
+        >
+          <div
+            data-slot="card-header"
+            class="@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-6 has-data-[slot=card-action]:grid-cols-[1fr_auto] [.border-b]:pb-6"
+          >
+            <div data-slot="card-title" class="font-semibold text-lg">
+              Loading Naga City 3D world
+            </div>
+            <div data-slot="card-description" class="text-sm text-muted-foreground">
+              Fetching Centro, Panganiban Drive, Magsaysay Ave, and Balatas road &amp; building
+              data.
+            </div>
+          </div>
+          <div data-slot="card-content" class="px-6 flex flex-col gap-3">
+            <div data-slot="skeleton" class="animate-pulse rounded-md bg-accent h-4 w-3/4"></div>
+            <div data-slot="skeleton" class="animate-pulse rounded-md bg-accent h-4 w-full"></div>
+            <div data-slot="skeleton" class="animate-pulse rounded-md bg-accent h-4 w-5/6"></div>
+          </div>
+          <div
+            data-slot="card-footer"
+            class="flex items-center px-6 [.border-t]:pt-6 text-xs text-muted-foreground"
+          >
+            Map data © OpenStreetMap contributors (ODbL)
+          </div>
+        </div>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

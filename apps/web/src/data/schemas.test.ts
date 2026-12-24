@@ -1,8 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { EdgeDataSchema, NetworkFileSchema, validateDistrictBundle } from "./schemas";
+import {
+  EdgeDataSchema,
+  loadDistrictBundle,
+  loadScenery,
+  NetworkFileSchema,
+  validateDistrictBundle,
+} from "./schemas";
 
 describe("district data schemas", () => {
   it("rejects unknown future schema versions cleanly", () => {
@@ -89,5 +95,52 @@ describe("district data schemas", () => {
     expect(() => validateDistrictBundle(netRaw, bldRaw, mismatchedWater)).toThrow(
       /District mismatch/,
     );
+  });
+});
+
+describe("loading the map before its scenery", () => {
+  const dataDir = path.resolve(import.meta.dirname, "../../../../data/naga-centro-magsaysay");
+  const requested: string[] = [];
+
+  /** Serves the real map files; `scenery` replaces the reply for scenery.json. */
+  function serveMap(scenery?: () => Response) {
+    requested.length = 0;
+    vi.stubGlobal("fetch", (url: string) => {
+      const file = path.basename(url);
+      requested.push(file);
+      if (file === "scenery.json" && scenery) return Promise.resolve(scenery());
+      return Promise.resolve(new Response(fs.readFileSync(path.join(dataDir, file), "utf-8")));
+    });
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("gives a usable map without asking for the scenery file", async () => {
+    serveMap();
+    const base = await loadDistrictBundle("/map");
+    expect(base.scenery).toBeNull();
+    expect(base.buildings.buildings.length).toBeGreaterThan(4000);
+    expect(requested.sort()).toEqual(["buildings.json", "network.json", "water.json"]);
+  });
+
+  it("adds scenery later and keeps the same road network, so the simulation is not restarted", async () => {
+    serveMap();
+    const base = await loadDistrictBundle("/map");
+    const detailed = await loadScenery(base, "/map");
+    expect(detailed.scenery?.buildings.length).toBeGreaterThan(1000);
+    expect(detailed.buildings.buildings.some((b) => b.osmFootprint)).toBe(true);
+    expect(detailed.network).toBe(base.network);
+  });
+
+  it("keeps the plain map when scenery is missing or for another district", async () => {
+    serveMap(() => new Response("", { status: 404 }));
+    const base = await loadDistrictBundle("/map");
+    expect(await loadScenery(base, "/map")).toBe(base);
+
+    const other = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "scenery.json"), "utf-8"),
+    ) as Record<string, unknown>;
+    serveMap(() => Response.json({ ...other, districtId: "other-city" }));
+    expect(await loadScenery(base, "/map")).toBe(base);
   });
 });

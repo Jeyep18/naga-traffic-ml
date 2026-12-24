@@ -2,11 +2,13 @@ import { Component, type ReactNode, useCallback, useEffect, useState } from "rea
 
 import { HudOverlay } from "@/components/HudOverlay";
 import { ErrorScreen, LoadingScreen, WebGLFallbackScreen } from "@/components/StatusScreens";
-import { type DistrictBundle, loadDistrictBundle } from "@/data/schemas";
+import { type DistrictBundle, loadDistrictBundle, loadScenery } from "@/data/schemas";
 import { NagaScene } from "@/scene/NagaScene";
 import { isWebGL2Available } from "@/scene/webglSupport";
 import { useAppStore } from "@/store/useAppStore";
 import { useSimulationWorker } from "@/worker/useSimulationWorker";
+
+const DISTRICT_PATH = "/data/naga-centro-magsaysay";
 
 type LoadState =
   | { status: "loading" }
@@ -61,10 +63,12 @@ export function App() {
     if (webglStatus !== "ok") return;
     const controller = new AbortController();
 
-    loadDistrictBundle("/data/naga-centro-magsaysay", controller.signal)
-      .then((bundle) => {
-        setRenderedBuildings(bundle.buildings.totalCount);
-        setLoadState({ status: "ready", bundle });
+    loadDistrictBundle(DISTRICT_PATH, controller.signal)
+      .then(async (base) => {
+        setRenderedBuildings(base.buildings.totalCount);
+        setLoadState({ status: "ready", bundle: base });
+        const detailed = await loadScenery(base, DISTRICT_PATH, controller.signal);
+        if (!controller.signal.aborted) setLoadState({ status: "ready", bundle: detailed });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;

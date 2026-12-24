@@ -262,13 +262,12 @@ export interface DistrictBundle {
   network: NetworkFile;
   buildings: BuildingsFile;
   water: WaterFile;
-  /** Null when the scenery file is missing or invalid; the plain map still works. */
+  /** Null until the scenery file arrives, or for good when it is missing or invalid. */
   scenery: SceneryFile | null;
 }
 
 /** Swap in the footprints that were cut back to the curb, so no building is drawn on a road. */
-function applyTrims(file: BuildingsFile, scenery: SceneryFile | null): BuildingsFile {
-  if (!scenery) return file;
+function applyTrims(file: BuildingsFile, scenery: SceneryFile): BuildingsFile {
   const buildings = file.buildings.flatMap((b) => {
     const parts = scenery.trims[b.id];
     return parts ? parts.map((footprint) => ({ ...b, footprint, osmFootprint: b.footprint })) : [b];
@@ -292,13 +291,19 @@ export function validateDistrictBundle(
     );
   }
 
+  return addScenery({ network, buildings, water, scenery: null }, sceneryRaw);
+}
+
+/** The map with its scenery, or the same map when the scenery file is not usable. */
+function addScenery(base: DistrictBundle, sceneryRaw: unknown): DistrictBundle {
   const parsed = SceneryFileSchema.safeParse(sceneryRaw);
   if (sceneryRaw && !parsed.success) {
     console.warn("scenery.json does not match this app version; showing the plain map.");
   }
-  const scenery = parsed.success && parsed.data.districtId === network.districtId ? parsed.data : null;
+  if (!parsed.success || parsed.data.districtId !== base.network.districtId) return base;
 
-  return { network, buildings: applyTrims(buildings, scenery), water, scenery };
+  const scenery = parsed.data;
+  return { ...base, buildings: applyTrims(base.buildings, scenery), scenery };
 }
 
 /** Rechecks with the server each time, so a cached file never meets a newer app version. */
@@ -310,17 +315,29 @@ async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
   return response.json() as Promise<unknown>;
 }
 
+/** Loads what the map and the simulation need. `loadScenery` adds the details afterwards. */
 export async function loadDistrictBundle(
   basePath = "/data/naga-centro-magsaysay",
   signal?: AbortSignal,
 ): Promise<DistrictBundle> {
-  const [netRaw, bldRaw, watRaw, sceneryRaw] = await Promise.all([
+  const [netRaw, bldRaw, watRaw] = await Promise.all([
     fetchJson(`${basePath}/network.json`, signal),
     fetchJson(`${basePath}/buildings.json`, signal),
     fetchJson(`${basePath}/water.json`, signal),
-    // Scenery only changes looks, so a failed load must not block the simulation.
-    fetchJson(`${basePath}/scenery.json`, signal).catch(() => null),
   ]);
 
-  return validateDistrictBundle(netRaw, bldRaw, watRaw, sceneryRaw);
+  return validateDistrictBundle(netRaw, bldRaw, watRaw);
+}
+
+/**
+ * Adds the scenery file, the largest download, to a map that is already showing.
+ * Never rejects: scenery only changes looks, so a failed load returns the same bundle.
+ */
+export async function loadScenery(
+  base: DistrictBundle,
+  basePath = "/data/naga-centro-magsaysay",
+  signal?: AbortSignal,
+): Promise<DistrictBundle> {
+  const raw = await fetchJson(`${basePath}/scenery.json`, signal).catch(() => null);
+  return addScenery(base, raw);
 }

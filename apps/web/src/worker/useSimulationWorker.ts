@@ -150,9 +150,11 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
     simSpeedRef.current = simSpeed;
   }, [simSpeed]);
 
-  // Spawn worker when district bundle & WebGL are ready; terminate immediately if bundle becomes null
+  // Spawn worker when the road network & WebGL are ready; terminate immediately if bundle becomes null.
+  // Keyed on the network, not the bundle, so scenery arriving later does not restart the simulation.
+  const network = bundle?.network ?? null;
   useEffect(() => {
-    if (!bundle) return;
+    if (!network) return;
 
     const worker = new Worker(new URL("./simWorker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
@@ -189,12 +191,12 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       type: "init",
       runId,
       network: {
-        version: bundle.network.version,
-        districtId: bundle.network.districtId,
-        nodes: bundle.network.nodes,
-        edges: bundle.network.edges,
-        pois: bundle.network.pois,
-        crossings: bundle.network.crossings,
+        version: network.version,
+        districtId: network.districtId,
+        nodes: network.nodes,
+        edges: network.edges,
+        pois: network.pois,
+        crossings: network.crossings,
       },
       seed: store.simSeed,
       maxVehicles: store.maxVehicles,
@@ -213,7 +215,7 @@ export function useSimulationWorker(bundle: DistrictBundle | null): RefObject<Li
       worker.terminate();
       workerRef.current = null;
     };
-  }, [bundle]);
+  }, [network]);
 
   // Immediately populate cached signal state on node selection, even while paused (Medium #8)
   useEffect(() => {
